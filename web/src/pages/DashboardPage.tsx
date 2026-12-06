@@ -11,6 +11,7 @@ import {
   MemoryStick,
   RefreshCw,
   Shield,
+  ShieldAlert,
   Terminal,
 } from 'lucide-react';
 import { api, DashboardData, formatBytes, formatUptime } from '../api/client';
@@ -78,7 +79,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({
 
   if (!data) return null;
 
-  const { system, nginx, ssh, firewall, certs } = data;
+  const { system, nginx, ssh, firewall, certs, security } = data;
 
   return (
     <div>
@@ -268,6 +269,49 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({
               <ChevronRight className="w-4 h-4 text-fg-3 opacity-0 group-hover:opacity-100 transition shrink-0" />
             </div>
           </button>
+
+          {security && (
+            <button
+              type="button"
+              onClick={() => onNavigate('security')}
+              className="group text-left rounded-lg border border-line p-4 hover:border-brand/40 hover:bg-surface-2/50 transition cursor-pointer sm:col-span-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-9 w-9 rounded-lg bg-danger-soft text-danger-fg grid place-items-center shrink-0">
+                    <ShieldAlert className="w-4 h-4" />
+                  </div>
+                  <span className="text-[13px] font-medium text-fg truncate">
+                    入侵防护（Fail2Ban · RDP / SSH / 面板）
+                  </span>
+                </div>
+                {!security.firewallHealthy ? (
+                  <Badge tone="warning">防火墙未开启</Badge>
+                ) : (
+                  <StatusBadge
+                    active={security.enabled}
+                    activeText="防护运行中"
+                    inactiveText="已关闭"
+                  />
+                )}
+              </div>
+              <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex flex-wrap items-baseline gap-4">
+                  <div>
+                    <span className="text-lg font-semibold tabular-nums text-fg">
+                      {security.activeBans}
+                    </span>
+                    <span className="text-xs text-fg-3 ml-1.5">个当前封禁 IP</span>
+                  </div>
+                  <div className="text-xs text-fg-3">
+                    今日失败 <span className="font-mono text-fg-2">{security.todayFailures}</span> 次
+                    · 今日封禁 <span className="font-mono text-fg-2">{security.todayBans}</span> 次
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-fg-3 opacity-0 group-hover:opacity-100 transition shrink-0" />
+              </div>
+            </button>
+          )}
         </Card>
 
         <Card title="主机信息">

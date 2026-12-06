@@ -3,12 +3,95 @@ package config
 import "time"
 
 type PanelConfig struct {
-	ListenAddr string        `json:"listenAddr"`
-	Port       int           `json:"port"`
-	Auth       AuthConfig    `json:"auth"`
-	Nginx      NginxSettings `json:"nginx"`
-	SSH        SSHConfig     `json:"ssh"`
-	Proxy      ProxyConfig   `json:"proxy"`
+	ListenAddr string         `json:"listenAddr"`
+	Port       int            `json:"port"`
+	Auth       AuthConfig     `json:"auth"`
+	Nginx      NginxSettings  `json:"nginx"`
+	SSH        SSHConfig      `json:"ssh"`
+	Proxy      ProxyConfig    `json:"proxy"`
+	Security   SecurityConfig `json:"security"`
+}
+
+type JailPolicy struct {
+	Enabled            bool   `json:"enabled"`
+	FindTimeSeconds    int    `json:"findTimeSeconds"`    // sliding window in seconds
+	MaxRetry           int    `json:"maxRetry"`           // failures within window to trigger ban
+	BanDurationSeconds int    `json:"banDurationSeconds"` // 0 means permanent
+	BlockScope         string `json:"blockScope"`         // "all" or "port"
+	FirewallSync       bool   `json:"firewallSync"`       // enforce via Windows Firewall
+}
+
+type SecurityConfig struct {
+	Initialized      bool       `json:"initialized"`
+	IgnorePrivateIPs bool       `json:"ignorePrivateIps"`
+	RDP              JailPolicy `json:"rdp"`
+	SSH              JailPolicy `json:"ssh"`
+	Panel            JailPolicy `json:"panel"`
+}
+
+type SecurityBan struct {
+	ID         string     `json:"id"`
+	Target     string     `json:"target"`               // normalized IP or CIDR
+	Namespace  string     `json:"namespace"`            // "rdp", "ssh", "panel", "manual"
+	Source     string     `json:"source"`               // "auto" or "manual"
+	BlockScope string     `json:"blockScope"`           // "all" or "port"
+	TargetPort int        `json:"targetPort,omitempty"` // >0 when BlockScope == "port"
+	FailCount  int        `json:"failCount"`
+	Username   string     `json:"username,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	Permanent  bool       `json:"permanent"`
+	FirewallOn bool       `json:"firewallOn"`
+	BannedAt   time.Time  `json:"bannedAt"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+}
+
+type WhitelistEntry struct {
+	ID        string    `json:"id"`
+	Target    string    `json:"target"` // normalized IP or CIDR
+	Remark    string    `json:"remark,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type SecurityEvent struct {
+	ID        string    `json:"id"`
+	Timestamp time.Time `json:"timestamp"`
+	Namespace string    `json:"namespace"` // "rdp", "ssh", "panel", "manual"
+	Action    string    `json:"action"`    // "auth_fail", "ban", "unban", "manual_ban"
+	IP        string    `json:"ip"`
+	Username  string    `json:"username,omitempty"`
+	Detail    string    `json:"detail,omitempty"`
+	Source    string    `json:"source,omitempty"` // "evtx:4625", "evtx:140", "ssh", "panel", "manual"
+}
+
+func DefaultSecurityConfig() SecurityConfig {
+	return SecurityConfig{
+		Initialized:      true,
+		IgnorePrivateIPs: true,
+		RDP: JailPolicy{
+			Enabled:            true,
+			FindTimeSeconds:    600,
+			MaxRetry:           5,
+			BanDurationSeconds: 3600,
+			BlockScope:         "all",
+			FirewallSync:       true,
+		},
+		SSH: JailPolicy{
+			Enabled:            true,
+			FindTimeSeconds:    300,
+			MaxRetry:           5,
+			BanDurationSeconds: 3600,
+			BlockScope:         "all",
+			FirewallSync:       true,
+		},
+		Panel: JailPolicy{
+			Enabled:            true,
+			FindTimeSeconds:    300,
+			MaxRetry:           5,
+			BanDurationSeconds: 900,
+			BlockScope:         "all",
+			FirewallSync:       true,
+		},
+	}
 }
 
 type ProxyConfig struct {
@@ -131,5 +214,6 @@ func DefaultPanelConfig(jwtSecret string) PanelConfig {
 		Proxy: ProxyConfig{
 			Mode: "auto",
 		},
+		Security: DefaultSecurityConfig(),
 	}
 }

@@ -8,10 +8,12 @@ import {
   LogOut,
   Menu,
   Monitor,
+  MonitorCog,
   Moon,
   Server,
   Settings,
   Shield,
+  ShieldAlert,
   Sun,
   Terminal,
   TerminalSquare,
@@ -22,8 +24,10 @@ import { SetupPage } from './pages/SetupPage';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FirewallPage } from './pages/FirewallPage';
+import { SecurityPage } from './pages/SecurityPage';
 import { NginxPage } from './pages/NginxPage';
 import { CertsPage } from './pages/CertsPage';
+import { RdpPage } from './pages/RdpPage';
 import { SshPage } from './pages/SshPage';
 import { TerminalPage } from './pages/TerminalPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -39,6 +43,7 @@ const navGroups = [
     title: '网络与安全',
     items: [
       { key: 'firewall', label: '端口通行', icon: Shield },
+      { key: 'security', label: '入侵防护', icon: ShieldAlert },
       { key: 'nginx', label: 'Nginx 反代', icon: Globe },
       { key: 'certs', label: 'SSL 证书', icon: KeyRound },
     ],
@@ -46,6 +51,7 @@ const navGroups = [
   {
     title: '远程运维',
     items: [
+      { key: 'rdp', label: '远程桌面', icon: MonitorCog },
       { key: 'ssh', label: 'SSH 服务', icon: Terminal },
       { key: 'terminal', label: '网页终端', icon: TerminalSquare },
     ],
@@ -261,8 +267,10 @@ export default function App() {
           <div key={tab} className="animate-page mx-auto w-full max-w-[1400px] px-4 py-6 lg:px-8">
             {tab === 'dashboard' && <DashboardPage onNavigate={setTab} />}
             {tab === 'firewall' && <FirewallPage />}
+            {tab === 'security' && <SecurityPage onNavigate={setTab} />}
             {tab === 'nginx' && <NginxPage />}
             {tab === 'certs' && <CertsPage />}
+            {tab === 'rdp' && <RdpPage onNavigate={setTab} />}
             {tab === 'ssh' && <SshPage />}
             {tab === 'terminal' && <TerminalPage />}
             {tab === 'settings' && <SettingsPage />}

@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/UserExistsError/conpty v0.1.4
 	github.com/go-acme/lego/v4 v4.35.2
+	github.com/go-ole/go-ole v1.2.6
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gorilla/websocket v1.5.3
 	github.com/pkg/sftp v1.13.12
@@ -25,7 +26,6 @@ require (
 	github.com/ebitengine/purego v0.11.2 // indirect
 	github.com/go-acme/alidns-20150109/v4 v4.7.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
-	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/json-iterator/go v1.1.13-0.20220915233716-71ac16282d12 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 // indirect

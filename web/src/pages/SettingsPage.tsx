@@ -9,13 +9,10 @@ import {
   RefreshCw,
   Save,
   ServerCog,
-  ShieldAlert,
   ShieldCheck,
-  Unlock,
 } from 'lucide-react';
 import {
   api,
-  BanEntry,
   formatBytes,
   formatDate,
   SettingsData,
@@ -27,18 +24,11 @@ import {
   Badge,
   Button,
   Card,
-  EmptyState,
   Field,
   Input,
   PageHeader,
   ProgressBar,
   Select,
-  Table,
-  TBody,
-  Td,
-  Th,
-  THead,
-  Tr,
   useConfirm,
   useToast,
 } from '../components/UI';
@@ -54,7 +44,6 @@ export const SettingsPage: React.FC = () => {
   const [savingProxy, setSavingProxy] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [bans, setBans] = useState<BanEntry[]>([]);
   const [saving, setSaving] = useState(false);
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -141,9 +130,8 @@ export const SettingsPage: React.FC = () => {
 
   const load = async () => {
     try {
-      const [s, b, u] = await Promise.all([
+      const [s, u] = await Promise.all([
         api.getSettings(),
-        api.listBans(),
         api.updateStatus().catch(() => null),
       ]);
       setSettings(s);
@@ -151,7 +139,6 @@ export const SettingsPage: React.FC = () => {
       setPort(s.port);
       setProxyMode(s.proxy?.mode || 'auto');
       setProxyUrl(s.proxy?.url || '');
-      setBans(b.items || []);
       if (u && u.state !== 'idle') {
         setUpdateStatus(u);
         if (['downloading', 'verifying', 'replacing'].includes(u.state)) {
@@ -258,21 +245,11 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleUnban = async (ns: string, ip: string) => {
-    try {
-      await api.unban(ns, ip);
-      showToast('success', `已解封 ${ip}`);
-      load();
-    } catch (err: any) {
-      showToast('error', err.message);
-    }
-  };
-
   return (
     <div className="max-w-4xl">
       <PageHeader
         title="面板设置"
-        description="管理面板监听参数、管理员密码与安全封禁列表"
+        description="管理面板监听参数、管理员密码、网络代理与软件更新"
       />
 
       <div className="space-y-4">
@@ -560,57 +537,6 @@ export const SettingsPage: React.FC = () => {
               </div>
             )}
           </div>
-        </Card>
-
-        {/* Banned IPs */}
-        <Card title="防爆破临时封禁 IP 列表" icon={ShieldAlert} noPadding>
-          {bans.length === 0 ? (
-            <EmptyState
-              icon={ShieldAlert}
-              title="当前没有被封禁的 IP"
-              description="连续登录失败触发防爆破限制的来源 IP 将显示在此处。"
-            />
-          ) : (
-            <Table>
-              <THead>
-                <tr>
-                  <Th>模块</Th>
-                  <Th>IP 地址</Th>
-                  <Th>失败次数</Th>
-                  <Th>解封时间</Th>
-                  <Th align="right">操作</Th>
-                </tr>
-              </THead>
-              <TBody>
-                {bans.map((b) => (
-                  <Tr key={`${b.namespace}-${b.ip}`}>
-                    <Td>
-                      <Badge tone="brand" className="uppercase font-mono">
-                        {b.namespace}
-                      </Badge>
-                    </Td>
-                    <Td className="font-mono text-[12.5px] text-fg">{b.ip}</Td>
-                    <Td>
-                      <Badge tone="danger">{b.failCount}</Badge>
-                    </Td>
-                    <Td className="text-xs text-fg-2 tabular-nums">
-                      {formatDate(b.bannedUntil)}
-                    </Td>
-                    <Td align="right">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={Unlock}
-                        onClick={() => handleUnban(b.namespace, b.ip)}
-                      >
-                        解封
-                      </Button>
-                    </Td>
-                  </Tr>
-                ))}
-              </TBody>
-            </Table>
-          )}
         </Card>
       </div>
     </div>

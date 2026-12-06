@@ -14,13 +14,16 @@ import (
 )
 
 type Store struct {
-	mu          sync.RWMutex
-	dataDir     string
-	cfg         PanelConfig
-	proxies     []ProxySite
-	certs       []Certificate
-	dnsAccounts []DNSAccount
-	fwRules     []FirewallRule
+	mu             sync.RWMutex
+	dataDir        string
+	cfg            PanelConfig
+	proxies        []ProxySite
+	certs          []Certificate
+	dnsAccounts    []DNSAccount
+	fwRules        []FirewallRule
+	securityBans   []SecurityBan
+	whitelist      []WhitelistEntry
+	securityEvents []SecurityEvent
 }
 
 func NewStore(dataDir string) (*Store, error) {
@@ -43,11 +46,14 @@ func NewStore(dataDir string) (*Store, error) {
 	absDir = ExpandLongPath(absDir)
 
 	s := &Store{
-		dataDir:     absDir,
-		proxies:     []ProxySite{},
-		certs:       []Certificate{},
-		dnsAccounts: []DNSAccount{},
-		fwRules:     []FirewallRule{},
+		dataDir:        absDir,
+		proxies:        []ProxySite{},
+		certs:          []Certificate{},
+		dnsAccounts:    []DNSAccount{},
+		fwRules:        []FirewallRule{},
+		securityBans:   []SecurityBan{},
+		whitelist:      []WhitelistEntry{},
+		securityEvents: []SecurityEvent{},
 	}
 
 	if err := s.loadAll(); err != nil {
@@ -158,6 +164,20 @@ func (s *Store) loadAll() error {
 			s.cfg.Proxy.Mode = "auto"
 			changed = true
 		}
+		if !s.cfg.Security.Initialized {
+			s.cfg.Security = DefaultSecurityConfig()
+			changed = true
+		} else {
+			if normalizeJailDefaults(&s.cfg.Security.RDP, DefaultSecurityConfig().RDP) {
+				changed = true
+			}
+			if normalizeJailDefaults(&s.cfg.Security.SSH, DefaultSecurityConfig().SSH) {
+				changed = true
+			}
+			if normalizeJailDefaults(&s.cfg.Security.Panel, DefaultSecurityConfig().Panel) {
+				changed = true
+			}
+		}
 		if changed {
 			if err := atomicWriteJSON(cfgPath, s.cfg); err != nil {
 				return err
@@ -177,7 +197,37 @@ func (s *Store) loadAll() error {
 	if err := readJSONIfExists(filepath.Join(s.StoreDir(), "firewall.json"), &s.fwRules); err != nil {
 		return fmt.Errorf("load firewall.json: %w", err)
 	}
+	if err := readJSONIfExists(filepath.Join(s.StoreDir(), "security_bans.json"), &s.securityBans); err != nil {
+		return fmt.Errorf("load security_bans.json: %w", err)
+	}
+	if err := readJSONIfExists(filepath.Join(s.StoreDir(), "security_whitelist.json"), &s.whitelist); err != nil {
+		return fmt.Errorf("load security_whitelist.json: %w", err)
+	}
+	if err := readJSONIfExists(filepath.Join(s.StoreDir(), "security_events.json"), &s.securityEvents); err != nil {
+		return fmt.Errorf("load security_events.json: %w", err)
+	}
 	return nil
+}
+
+func normalizeJailDefaults(p *JailPolicy, def JailPolicy) bool {
+	changed := false
+	if p.FindTimeSeconds <= 0 {
+		p.FindTimeSeconds = def.FindTimeSeconds
+		changed = true
+	}
+	if p.MaxRetry <= 0 {
+		p.MaxRetry = def.MaxRetry
+		changed = true
+	}
+	if p.BanDurationSeconds < 0 {
+		p.BanDurationSeconds = def.BanDurationSeconds
+		changed = true
+	}
+	if p.BlockScope != "all" && p.BlockScope != "port" {
+		p.BlockScope = def.BlockScope
+		changed = true
+	}
+	return changed
 }
 
 func (s *Store) GetConfig() PanelConfig {
@@ -373,6 +423,103 @@ func (s *Store) SaveFirewallRules(fn func([]FirewallRule) ([]FirewallRule, error
 		return err
 	}
 	s.fwRules = next
+	return nil
+}
+
+func cloneSecurityBan(b SecurityBan) SecurityBan {
+	if b.ExpiresAt != nil {
+		t := *b.ExpiresAt
+		b.ExpiresAt = &t
+	}
+	return b
+}
+
+func (s *Store) ListSecurityBans() []SecurityBan {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]SecurityBan, len(s.securityBans))
+	for i, b := range s.securityBans {
+		out[i] = cloneSecurityBan(b)
+	}
+	return out
+}
+
+func (s *Store) SaveSecurityBans(fn func([]SecurityBan) ([]SecurityBan, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make([]SecurityBan, len(s.securityBans))
+	for i, b := range s.securityBans {
+		cp[i] = cloneSecurityBan(b)
+	}
+	next, err := fn(cp)
+	if err != nil {
+		return err
+	}
+	if next == nil {
+		next = []SecurityBan{}
+	}
+	if err := atomicWriteJSON(filepath.Join(s.StoreDir(), "security_bans.json"), next); err != nil {
+		return err
+	}
+	stored := make([]SecurityBan, len(next))
+	for i, b := range next {
+		stored[i] = cloneSecurityBan(b)
+	}
+	s.securityBans = stored
+	return nil
+}
+
+func (s *Store) ListWhitelist() []WhitelistEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]WhitelistEntry, len(s.whitelist))
+	copy(out, s.whitelist)
+	return out
+}
+
+func (s *Store) SaveWhitelist(fn func([]WhitelistEntry) ([]WhitelistEntry, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make([]WhitelistEntry, len(s.whitelist))
+	copy(cp, s.whitelist)
+	next, err := fn(cp)
+	if err != nil {
+		return err
+	}
+	if next == nil {
+		next = []WhitelistEntry{}
+	}
+	if err := atomicWriteJSON(filepath.Join(s.StoreDir(), "security_whitelist.json"), next); err != nil {
+		return err
+	}
+	s.whitelist = next
+	return nil
+}
+
+func (s *Store) ListSecurityEvents() []SecurityEvent {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]SecurityEvent, len(s.securityEvents))
+	copy(out, s.securityEvents)
+	return out
+}
+
+func (s *Store) SaveSecurityEvents(fn func([]SecurityEvent) ([]SecurityEvent, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make([]SecurityEvent, len(s.securityEvents))
+	copy(cp, s.securityEvents)
+	next, err := fn(cp)
+	if err != nil {
+		return err
+	}
+	if next == nil {
+		next = []SecurityEvent{}
+	}
+	if err := atomicWriteJSON(filepath.Join(s.StoreDir(), "security_events.json"), next); err != nil {
+		return err
+	}
+	s.securityEvents = next
 	return nil
 }
 

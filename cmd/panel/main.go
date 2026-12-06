@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 	"win-server-panel/internal/firewall"
 	"win-server-panel/internal/netproxy"
 	"win-server-panel/internal/nginx"
+	"win-server-panel/internal/rdp"
+	"win-server-panel/internal/security"
 	"win-server-panel/internal/service"
 	"win-server-panel/internal/sshserver"
 	"win-server-panel/internal/sysinfo"
@@ -39,6 +42,9 @@ func main() {
 			return
 		case "reset-password":
 			handleResetPasswordCmd(os.Args[2:])
+			return
+		case "unban":
+			handleUnbanCmd(os.Args[2:])
 			return
 		case "update":
 			handleUpdateCmd(os.Args[2:])
@@ -94,6 +100,16 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 	nginxMgr := nginx.NewManager(store)
 	acmeMgr := acme.NewManager(store, nginxMgr)
 	sshMgr := sshserver.NewManager(store, limiter)
+	rdpMgr := rdp.NewManager(store, fwMgr)
+	secMgr := security.NewManager(store, security.NewCOMFirewallBackend(), &panelPortResolver{
+		store:        store,
+		rdpMgr:       rdpMgr,
+		portOverride: portOverride,
+	})
+	rdpMgr.SetPortChangedHook(func(newPort int) {
+		secMgr.OnPortChanged("rdp", newPort)
+	})
+	limiter.SetBackend(secMgr)
 	updaterMgr := updater.NewManager(Version, cancelRun)
 	updaterMgr.SetProxyProvider(func() config.ProxyConfig {
 		return store.GetConfig().Proxy
@@ -105,6 +121,9 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 	}
 
 	cfg := store.GetConfig()
+
+	// Start Fail2Ban / Intrusion Protection background engine
+	secMgr.Start(runCtx)
 
 	// Auto-start managed services if configured
 	if cfg.Nginx.AutoStart {
@@ -130,7 +149,7 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 		port = portOverride
 	}
 
-	srv := api.NewServer(Version, store, authMgr, sysCollector, fwMgr, nginxMgr, acmeMgr, sshMgr, updaterMgr)
+	srv := api.NewServer(Version, store, authMgr, sysCollector, fwMgr, nginxMgr, acmeMgr, sshMgr, secMgr, rdpMgr, updaterMgr)
 	httpSrv := &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", listenAddr, port),
 		Handler:           srv.Handler(),
@@ -268,6 +287,75 @@ func handleResetPasswordCmd(args []string) {
 	fmt.Println("管理员密码已重置成功！")
 }
 
+type panelPortResolver struct {
+	store        *config.Store
+	rdpMgr       *rdp.Manager
+	portOverride int
+}
+
+func (p *panelPortResolver) RDPPort() int {
+	if p.rdpMgr != nil {
+		return p.rdpMgr.RDPPort()
+	}
+	return rdp.ReadPort()
+}
+
+func (p *panelPortResolver) SSHPort() int {
+	return p.store.GetConfig().SSH.Port
+}
+
+func (p *panelPortResolver) PanelPort() int {
+	if p.portOverride > 0 {
+		return p.portOverride
+	}
+	return p.store.GetConfig().Port
+}
+
+func handleUnbanCmd(args []string) {
+	var dataDir string
+	var target string
+
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		switch {
+		case arg == "--data-dir" && i+1 < len(args):
+			i++
+			dataDir = args[i]
+		case strings.HasPrefix(arg, "--data-dir="):
+			dataDir = strings.TrimPrefix(arg, "--data-dir=")
+		case !strings.HasPrefix(arg, "-") && target == "":
+			target = arg
+		}
+	}
+
+	if target == "" {
+		fmt.Fprintln(os.Stderr, "用法: mo-server-panel.exe unban <IP|CIDR|all> [--data-dir C:\\ProgramData\\MoServerPanel]")
+		os.Exit(1)
+	}
+
+	store, err := config.NewStore(resolveDataDir(dataDir))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "错误: 初始化数据目录失败: %v\n", err)
+		os.Exit(1)
+	}
+
+	removed, err := security.UnbanCLI(store, target, rdp.ReadPort())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
+		os.Exit(1)
+	}
+	if strings.EqualFold(target, "all") {
+		fmt.Printf("已清空全部封禁记录（共移除 %d 条），并同步清理 Windows 防火墙封禁规则。\n", removed)
+	} else if removed == 0 {
+		fmt.Printf("未在持久化记录中找到匹配 %s 的封禁条目，已重新同步 Windows 防火墙规则。\n", target)
+	} else {
+		fmt.Printf("已成功解封 %s（移除 %d 条封禁记录），并同步更新 Windows 防火墙规则。\n", target, removed)
+	}
+	if !sysinfo.IsElevated() {
+		fmt.Println("提示：当前非管理员权限，仅清理了数据文件；如需立即移除系统防火墙规则，请以管理员身份重新运行此命令。")
+	}
+}
+
 func handleUpdateCmd(args []string) {
 	fs := flag.NewFlagSet("update", flag.ExitOnError)
 	checkOnly := fs.Bool("check", false, "Only check for updates without downloading")
@@ -357,6 +445,7 @@ func printUsage() {
   mo-server-panel.exe [--port 8900] [--addr 0.0.0.0] [--data-dir C:\ProgramData\MoServerPanel]
   mo-server-panel.exe service <install|uninstall|start|stop|status> [--port 8900] [--data-dir C:\ProgramData\MoServerPanel]
   mo-server-panel.exe reset-password --password <newpass> [--username admin] [--data-dir C:\ProgramData\MoServerPanel]
+  mo-server-panel.exe unban <IP|CIDR|all> [--data-dir C:\ProgramData\MoServerPanel]
   mo-server-panel.exe update [--check]
   mo-server-panel.exe version
 `, Version)

@@ -20,6 +20,9 @@ func (s *Server) handleSSHUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if s.secMgr != nil {
+		s.secMgr.OnPortChanged("ssh", req.Port)
+	}
 	writeJSON(w, http.StatusOK, s.sshMgr.Status())
 }
 

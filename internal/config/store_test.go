@@ -50,6 +50,39 @@ func TestStorePersistence(t *testing.T) {
 	if !ok || p.Name != "Test Site" {
 		t.Fatalf("reloaded proxy mismatch: %+v, ok=%v", p, ok)
 	}
+
+	// Verify SecurityConfig defaults and persistence of bans/whitelist/events
+	if !s2.GetConfig().Security.Initialized || !s2.GetConfig().Security.RDP.Enabled {
+		t.Fatalf("expected initialized security defaults: %+v", s2.GetConfig().Security)
+	}
+	if err := s2.SaveSecurityBans(func(list []SecurityBan) ([]SecurityBan, error) {
+		return append(list, SecurityBan{
+			ID:         "ban1",
+			Target:     "203.0.113.11",
+			Namespace:  "rdp",
+			BlockScope: "all",
+			Permanent:  true,
+			FirewallOn: true,
+		}), nil
+	}); err != nil {
+		t.Fatalf("SaveSecurityBans: %v", err)
+	}
+	if err := s2.SaveWhitelist(func(list []WhitelistEntry) ([]WhitelistEntry, error) {
+		return append(list, WhitelistEntry{ID: "wl1", Target: "198.51.100.0/24", Remark: "Office"}), nil
+	}); err != nil {
+		t.Fatalf("SaveWhitelist: %v", err)
+	}
+
+	s3, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("reload s3 failed: %v", err)
+	}
+	if got := s3.ListSecurityBans(); len(got) != 1 || got[0].Target != "203.0.113.11" {
+		t.Fatalf("reloaded bans mismatch: %+v", got)
+	}
+	if got := s3.ListWhitelist(); len(got) != 1 || got[0].Target != "198.51.100.0/24" {
+		t.Fatalf("reloaded whitelist mismatch: %+v", got)
+	}
 }
 
 func TestExpandLongPath(t *testing.T) {

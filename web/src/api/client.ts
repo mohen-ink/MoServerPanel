@@ -155,10 +155,169 @@ export interface SSHStatus {
 }
 
 export interface BanEntry {
+  id?: string;
+  target?: string;
   namespace: string;
   ip: string;
+  source?: string;
+  blockScope?: 'all' | 'port' | string;
+  targetPort?: number;
   failCount: number;
-  bannedUntil: string;
+  username?: string;
+  reason?: string;
+  permanent?: boolean;
+  firewallOn?: boolean;
+  bannedAt?: string;
+  expiresAt?: string;
+  bannedUntil?: string;
+}
+
+export interface JailPolicy {
+  enabled: boolean;
+  findTimeSeconds: number;
+  maxRetry: number;
+  banDurationSeconds: number;
+  blockScope: 'all' | 'port';
+  firewallSync: boolean;
+}
+
+export interface SecurityConfig {
+  initialized: boolean;
+  ignorePrivateIps: boolean;
+  rdp: JailPolicy;
+  ssh: JailPolicy;
+  panel: JailPolicy;
+}
+
+export interface SecurityFirewallStatus {
+  serviceRunning: boolean;
+  serviceStatus: string;
+  domainEnabled: boolean;
+  privateEnabled: boolean;
+  publicEnabled: boolean;
+  activeProfiles: string[];
+  activeEnabled: boolean;
+  ruleCount: number;
+  lastSyncAt?: string;
+  lastSyncError?: string;
+}
+
+export interface AuditPolicyStatus {
+  checked: boolean;
+  logonFailureAuditEnabled: boolean;
+  logonSuccessAuditEnabled: boolean;
+  error?: string;
+}
+
+export interface MonitorStatus {
+  securityChannelActive: boolean;
+  securityChannelError?: string;
+  rdpCoreTsChannelActive: boolean;
+  rdpCoreTsChannelError?: string;
+}
+
+export interface RankItem {
+  key: string;
+  count: number;
+  banned?: boolean;
+}
+
+export interface TrendPoint {
+  hour: string;
+  count: number;
+}
+
+export interface SecurityStats {
+  activeBans: number;
+  permanentBans: number;
+  todayFailures: number;
+  todayBans: number;
+  totalFailures: number;
+  topIps: RankItem[];
+  topUsernames: RankItem[];
+  hourlyTrend: TrendPoint[];
+}
+
+export interface SecurityOverview {
+  policy: SecurityConfig;
+  isAdmin: boolean;
+  clientIp: string;
+  rdpPort: number;
+  firewallStatus: SecurityFirewallStatus;
+  auditStatus: AuditPolicyStatus;
+  monitorStatus: MonitorStatus;
+  stats: SecurityStats;
+}
+
+export interface SecurityDashboardSummary {
+  enabled: boolean;
+  rdpEnabled: boolean;
+  activeBans: number;
+  todayBans: number;
+  todayFailures: number;
+  firewallHealthy: boolean;
+  auditEnabled: boolean;
+}
+
+export interface WhitelistEntry {
+  id: string;
+  target: string;
+  remark?: string;
+  createdAt: string;
+}
+
+export interface SecurityEvent {
+  id: string;
+  timestamp: string;
+  namespace: string;
+  action: 'auth_fail' | 'ban' | 'unban' | 'manual_ban' | string;
+  ip: string;
+  username?: string;
+  detail?: string;
+  source?: string;
+}
+
+export interface RDPSession {
+  sessionId: number;
+  username: string;
+  domain?: string;
+  stationName: string;
+  state: string;
+  stateLabel: string;
+  clientName?: string;
+  clientIp?: string;
+  protocol: string;
+}
+
+export interface RDPStatus {
+  enabled: boolean;
+  port: number;
+  listeningPorts: number[];
+  portPendingRestart: boolean;
+  serviceStatus: string;
+  isAdmin: boolean;
+  activeSessionCount: number;
+  sessions: RDPSession[];
+  fail2banEnabled: boolean;
+}
+
+export interface RDPChangePortResult {
+  oldPort: number;
+  newPort: number;
+  firewallRuleCreated: boolean;
+  serviceRestarted: boolean;
+  pendingRestart: boolean;
+  message: string;
+}
+
+export interface RDPLoginHistoryEntry {
+  timestamp: string;
+  success: boolean;
+  ip: string;
+  username?: string;
+  eventId: number;
+  source: string;
+  detail: string;
 }
 
 export interface DashboardData {
@@ -174,6 +333,7 @@ export interface DashboardData {
     total: number;
     expiringSoon: number;
   };
+  security?: SecurityDashboardSummary;
   serviceStatus: string;
   version: string;
 }
@@ -274,13 +434,97 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ oldPassword, newPassword }),
     }),
+  // Security / Fail2Ban
+  securityOverview: () => request<SecurityOverview>('/api/security/overview'),
+  securityUpdatePolicy: (policy: SecurityConfig) =>
+    request<{ ok: boolean; policy: SecurityConfig }>('/api/security/policy', {
+      method: 'PUT',
+      body: JSON.stringify(policy),
+    }),
+  securityEnableAudit: () =>
+    request<{ ok: boolean; auditStatus: AuditPolicyStatus; message: string }>(
+      '/api/security/audit/enable',
+      { method: 'POST' }
+    ),
+  securitySyncFirewall: () =>
+    request<{ ok: boolean; message: string }>('/api/security/firewall/sync', { method: 'POST' }),
   listBans: (namespace = '') =>
-    request<{ items: BanEntry[] }>(`/api/security/bans${namespace ? `?namespace=${namespace}` : ''}`),
+    request<{ items: BanEntry[]; total?: number }>(
+      `/api/security/bans${namespace ? `?namespace=${encodeURIComponent(namespace)}` : ''}`
+    ),
+  createBan: (payload: {
+    target: string;
+    durationSeconds: number;
+    blockScope: 'all' | 'port';
+    targetPort?: number;
+    reason?: string;
+    firewallSync?: boolean;
+  }) =>
+    request<BanEntry>('/api/security/bans', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  makeBanPermanent: (id: string) =>
+    request<BanEntry>(`/api/security/bans/${id}/permanent`, { method: 'POST' }),
+  deleteBanById: (id: string) =>
+    request<{ ok: boolean }>(`/api/security/bans/${id}`, { method: 'DELETE' }),
   unban: (namespace: string, ip: string) =>
     request<{ ok: boolean }>('/api/security/bans', {
       method: 'DELETE',
       body: JSON.stringify({ namespace, ip }),
     }),
+  unbanAll: () =>
+    request<{ ok: boolean; removed: number }>('/api/security/bans', {
+      method: 'DELETE',
+      body: JSON.stringify({ all: true }),
+    }),
+  listWhitelist: () =>
+    request<{ items: WhitelistEntry[]; ignorePrivateIps: boolean; clientIp: string }>(
+      '/api/security/whitelist'
+    ),
+  addWhitelist: (target: string, remark = '') =>
+    request<{ entry: WhitelistEntry; unbanned: number }>('/api/security/whitelist', {
+      method: 'POST',
+      body: JSON.stringify({ target, remark }),
+    }),
+  deleteWhitelist: (id: string) =>
+    request<{ ok: boolean }>(`/api/security/whitelist/${id}`, { method: 'DELETE' }),
+  listSecurityEvents: (params?: {
+    namespace?: string;
+    action?: string;
+    search?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.namespace) qs.set('namespace', params.namespace);
+    if (params?.action) qs.set('action', params.action);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const q = qs.toString();
+    return request<{ items: SecurityEvent[]; total: number }>(
+      `/api/security/events${q ? `?${q}` : ''}`
+    );
+  },
+  clearSecurityEvents: () =>
+    request<{ ok: boolean }>('/api/security/events', { method: 'DELETE' }),
+
+  // RDP Remote Desktop
+  rdpStatus: () => request<RDPStatus>('/api/rdp/status'),
+  rdpChangePort: (payload: { port: number; allowFirewall: boolean; restartService: boolean }) =>
+    request<RDPChangePortResult>('/api/rdp/port', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  rdpRestart: () =>
+    request<{ ok: boolean; status: RDPStatus; message: string }>('/api/rdp/restart', {
+      method: 'POST',
+    }),
+  rdpDisconnectSession: (sessionId: number) =>
+    request<{ ok: boolean }>(`/api/rdp/sessions/${sessionId}/disconnect`, { method: 'POST' }),
+  rdpLogoffSession: (sessionId: number) =>
+    request<{ ok: boolean }>(`/api/rdp/sessions/${sessionId}/logoff`, { method: 'POST' }),
+  rdpHistory: (limit = 100) =>
+    request<{ items: RDPLoginHistoryEntry[]; total: number }>(`/api/rdp/history?limit=${limit}`),
 
   // Dashboard & Settings
   dashboard: () => request<DashboardData>('/api/dashboard'),

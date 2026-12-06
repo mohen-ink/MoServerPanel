@@ -90,23 +90,3 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
-
-func (s *Server) handleListBans(w http.ResponseWriter, r *http.Request) {
-	ns := r.URL.Query().Get("namespace")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items": s.authMgr.Limiter().ListBanned(ns),
-	})
-}
-
-func (s *Server) handleUnban(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Namespace string `json:"namespace"`
-		IP        string `json:"ip"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "请求参数格式错误")
-		return
-	}
-	s.authMgr.Limiter().Unban(req.Namespace, req.IP)
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}

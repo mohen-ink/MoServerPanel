@@ -331,29 +331,39 @@ export const SshPage: React.FC = () => {
               )}
             </Card>
 
-            <Card title={`SSH 防爆破临时封禁 (${bans.length})`}>
+            <Card title={`SSH 防爆破封禁 (${bans.length})`}>
               {bans.length === 0 ? (
                 <p className="text-xs text-fg-3">
-                  连续 5 次密码错误将自动锁定来源 IP 15 分钟，当前无封禁记录。
+                  触发 SSH 防爆破策略的来源 IP 将自动封禁并显示在此处，可在「入侵防护」页调整阈值与防火墙联动。
                 </p>
               ) : (
                 <div className="space-y-2">
                   {bans.map((b) => (
                     <div
-                      key={b.ip}
+                      key={b.id || b.ip}
                       className="flex items-center justify-between gap-3 p-3 rounded-lg bg-surface-2/60 border border-line text-xs"
                     >
                       <div>
-                        <span className="font-mono text-danger-fg font-semibold">{b.ip}</span>
-                        <span className="text-fg-3 ml-2">解封: {formatDate(b.bannedUntil)}</span>
+                        <span className="font-mono text-danger-fg font-semibold">
+                          {b.target || b.ip}
+                        </span>
+                        <span className="text-fg-3 ml-2">
+                          {b.permanent
+                            ? '永久封禁'
+                            : `解封: ${formatDate(b.expiresAt || b.bannedUntil)}`}
+                        </span>
                       </div>
                       <Button
                         size="sm"
                         variant="secondary"
                         icon={Unlock}
                         onClick={async () => {
-                          await api.unban('ssh', b.ip);
-                          showToast('success', `已解封 ${b.ip}`);
+                          if (b.id) {
+                            await api.deleteBanById(b.id);
+                          } else {
+                            await api.unban('ssh', b.ip);
+                          }
+                          showToast('success', `已解封 ${b.target || b.ip}`);
                           load(false);
                         }}
                       >

@@ -80,19 +80,23 @@ func (m *Manager) Login(username, password, clientIP string) (string, time.Time,
 	}
 
 	if banned, rem := m.limiter.IsBanned("panel", clientIP); banned {
+		if rem <= 0 {
+			return "", time.Time{}, errors.New("当前 IP 已被永久封禁，请联系管理员或使用本地命令行解封")
+		}
 		return "", time.Time{}, fmt.Errorf("登录失败次数过多，IP 已临时锁定，请 %d 秒后重试", int(rem.Seconds())+1)
 	}
 
-	if strings.TrimSpace(username) != cfg.Auth.Username {
-		m.limiter.RecordFailure("panel", clientIP)
+	user := strings.TrimSpace(username)
+	if user != cfg.Auth.Username {
+		m.limiter.RecordFailureWithUser("panel", clientIP, user, "panel", "用户名错误")
 		return "", time.Time{}, ErrInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(cfg.Auth.PasswordHash), []byte(password)); err != nil {
-		m.limiter.RecordFailure("panel", clientIP)
+		m.limiter.RecordFailureWithUser("panel", clientIP, user, "panel", "密码错误")
 		return "", time.Time{}, ErrInvalidCredentials
 	}
 
-	m.limiter.RecordSuccess("panel", clientIP)
+	m.limiter.RecordSuccessWithUser("panel", clientIP, user)
 	return m.issueToken(cfg)
 }
 

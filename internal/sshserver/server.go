@@ -357,15 +357,15 @@ func (m *Manager) buildSSHConfig() *ssh.ServerConfig {
 
 			sshCfg := m.store.GetConfig().SSH
 			if c.User() != sshCfg.Username || sshCfg.PasswordHash == "" {
-				m.limiter.RecordFailure("ssh", ip)
+				m.limiter.RecordFailureWithUser("ssh", ip, c.User(), "ssh", "SSH 用户名错误")
 				return nil, errors.New("invalid credentials")
 			}
 			if err := bcrypt.CompareHashAndPassword([]byte(sshCfg.PasswordHash), pass); err != nil {
-				m.limiter.RecordFailure("ssh", ip)
+				m.limiter.RecordFailureWithUser("ssh", ip, c.User(), "ssh", "SSH 密码错误")
 				return nil, errors.New("invalid credentials")
 			}
 
-			m.limiter.RecordSuccess("ssh", ip)
+			m.limiter.RecordSuccessWithUser("ssh", ip, c.User())
 			return &ssh.Permissions{
 				Extensions: map[string]string{
 					"user": c.User(),

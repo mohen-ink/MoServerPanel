@@ -1,0 +1,78 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+
+	"win-server-panel/internal/rdp"
+)
+
+func (s *Server) handleRDPStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.rdpMgr.Status())
+}
+
+func (s *Server) handleRDPChangePort(w http.ResponseWriter, r *http.Request) {
+	var req rdp.ChangePortInput
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	res, err := s.rdpMgr.ChangePort(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRDPRestart(w http.ResponseWriter, r *http.Request) {
+	if err := s.rdpMgr.RestartTermService(r.Context()); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"status":  s.rdpMgr.Status(),
+		"message": "远程桌面服务（TermService）已重启完成",
+	})
+}
+
+func (s *Server) handleRDPDisconnectSession(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(r.PathValue("id"), 10, 32)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的会话 ID")
+		return
+	}
+	if err := s.rdpMgr.DisconnectSession(uint32(id)); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleRDPLogoffSession(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseUint(r.PathValue("id"), 10, 32)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的会话 ID")
+		return
+	}
+	if err := s.rdpMgr.LogoffSession(uint32(id)); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleRDPHistory(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	items := s.rdpMgr.LoginHistory(limit)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"total": len(items),
+	})
+}
