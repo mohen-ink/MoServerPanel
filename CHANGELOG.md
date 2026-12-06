@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-06
+
+### Changed
+- **入侵防护默认封禁时长调整为永久**：RDP / 内置 SSH / Web 面板默认防爆破策略、手动封禁弹窗及 RDP 登录审计页快捷封禁的默认时长均调整为永久封禁（仍支持在策略中自定义为临时封禁）。
+
+### Fixed
+- **修复编辑/开关/删除单协议防火墙规则报错 `exit status 1`**：`removeWinRule` 改为先通过 `Get-NetFirewallRule -ErrorAction SilentlyContinue` 查询实际存在的规则再删除，修复单协议（TCP / UDP）规则因不存在 `-UDP` 后缀规则导致 PowerShell 末条命令返回非零退出码的问题，并补充回归单元测试。
+
 ## [0.1.5] - 2026-12-06
 
 ### Added
@@ -65,7 +73,8 @@
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.2...v0.1.3
