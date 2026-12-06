@@ -29,6 +29,13 @@ func (n *noopFirewallBackend) SyncRules(_ []security.FirewallRuleSpec) error {
 	return nil
 }
 
+func (n *noopFirewallBackend) EnableProfiles(profiles []string) ([]string, error) {
+	if len(profiles) == 0 {
+		return []string{"Public"}, nil
+	}
+	return profiles, nil
+}
+
 func (n *noopFirewallBackend) Status() security.FirewallStatus {
 	return security.FirewallStatus{
 		ServiceRunning: true,
@@ -156,10 +163,14 @@ func TestSecurityAndRDPAPIFlow(t *testing.T) {
 		t.Fatalf("expected 2 overlapping bans auto-unbanned, got %d", wlResp.Unbanned)
 	}
 
-	// 6. Verify RDP status and Dashboard security summary endpoints
+	// 6. Verify RDP status, RDP local accounts, and Dashboard security summary endpoints
 	rdpRec := authedReq(http.MethodGet, "/api/rdp/status", "")
 	if rdpRec.Code != http.StatusOK {
 		t.Fatalf("rdp status failed: %d %s", rdpRec.Code, rdpRec.Body.String())
+	}
+	acctRec := authedReq(http.MethodGet, "/api/rdp/accounts", "")
+	if acctRec.Code != http.StatusOK {
+		t.Fatalf("rdp accounts failed: %d %s", acctRec.Code, acctRec.Body.String())
 	}
 	dashRec := authedReq(http.MethodGet, "/api/dashboard", "")
 	if dashRec.Code != http.StatusOK {
@@ -171,5 +182,11 @@ func TestSecurityAndRDPAPIFlow(t *testing.T) {
 	}
 	if dash["security"] == nil {
 		t.Fatal("expected security summary in /api/dashboard response")
+	}
+
+	// 7. Verify POST /api/security/firewall/enable works cleanly (with autoAllowEssentialPorts=false in mock)
+	enFwRec := authedReq(http.MethodPost, "/api/security/firewall/enable", `{"profiles":["Public"],"autoAllowEssentialPorts":false}`)
+	if enFwRec.Code != http.StatusOK {
+		t.Fatalf("enable firewall failed: %d %s", enFwRec.Code, enFwRec.Body.String())
 	}
 }

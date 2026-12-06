@@ -11,6 +11,8 @@ import (
 	"github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
 
 	"win-server-panel/internal/firewall"
 	"win-server-panel/internal/sysinfo"
@@ -54,6 +56,7 @@ type FirewallRuleSpec struct {
 
 type FirewallBackend interface {
 	SyncRules(specs []FirewallRuleSpec) error
+	EnableProfiles(profiles []string) ([]string, error)
 	Status() FirewallStatus
 }
 
@@ -234,6 +237,124 @@ func (b *COMFirewallBackend) Status() FirewallStatus {
 	})
 
 	return status
+}
+
+func ensureMpsSvcRunning() error {
+	running, _ := queryMpsSvcStatus()
+	if running {
+		return nil
+	}
+	scm, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("连接服务管理器启动 MpsSvc 失败: %w", err)
+	}
+	defer scm.Disconnect()
+
+	s, err := scm.OpenService("MpsSvc")
+	if err != nil {
+		return fmt.Errorf("打开 Windows 防火墙服务 (MpsSvc) 失败: %w", err)
+	}
+	defer s.Close()
+
+	if st, err := s.Query(); err == nil && st.State == svc.Running {
+		return nil
+	}
+	if err := s.Start(); err != nil {
+		return fmt.Errorf("启动 Windows 防火墙服务 (MpsSvc) 失败: %w", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, err := s.Query(); err == nil && st.State == svc.Running {
+			return nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return errors.New("等待 Windows 防火墙服务 (MpsSvc) 启动超时")
+}
+
+// EnableProfiles enables the requested Windows Firewall profile(s) via HNetCfg.FwPolicy2 COM API.
+// Accepted values: empty or ["active"] enables all currently active network profiles;
+// ["all"] enables Domain, Private, and Public; or explicit names ["Domain", "Private", "Public"].
+func (b *COMFirewallBackend) EnableProfiles(profiles []string) ([]string, error) {
+	if !sysinfo.IsElevated() {
+		return nil, firewall.ErrElevationRequired
+	}
+	if err := ensureMpsSvcRunning(); err != nil {
+		return nil, err
+	}
+
+	var enabledNames []string
+	err := runInCOMThread(func() error {
+		unk, err := oleutil.CreateObject("HNetCfg.FwPolicy2")
+		if err != nil {
+			return fmt.Errorf("打开 Windows 防火墙策略失败: %w", err)
+		}
+		defer unk.Release()
+
+		policy, err := unk.QueryInterface(ole.IID_IDispatch)
+		if err != nil {
+			return fmt.Errorf("获取防火墙接口失败: %w", err)
+		}
+		defer policy.Release()
+
+		targetMask := int64(0)
+		wantActive := len(profiles) == 0
+		for _, p := range profiles {
+			switch strings.ToLower(strings.TrimSpace(p)) {
+			case "", "active":
+				wantActive = true
+			case "all":
+				targetMask |= netFwProfile2Domain | netFwProfile2Priv | netFwProfile2Public
+			case "domain":
+				targetMask |= netFwProfile2Domain
+			case "private":
+				targetMask |= netFwProfile2Priv
+			case "public":
+				targetMask |= netFwProfile2Public
+			default:
+				return fmt.Errorf("不支持的防火墙配置集: %s", p)
+			}
+		}
+
+		if wantActive {
+			if curV, err := oleutil.GetProperty(policy, "CurrentProfileTypes"); err == nil {
+				targetMask |= curV.Val
+				curV.Clear()
+			}
+		}
+		// Fallback to Public if active mask is empty
+		if targetMask&(netFwProfile2Domain|netFwProfile2Priv|netFwProfile2Public) == 0 {
+			targetMask = netFwProfile2Public
+		}
+
+		type profileDef struct {
+			bit  int64
+			name string
+		}
+		defs := []profileDef{
+			{netFwProfile2Domain, "Domain"},
+			{netFwProfile2Priv, "Private"},
+			{netFwProfile2Public, "Public"},
+		}
+		for _, d := range defs {
+			if targetMask&d.bit == 0 {
+				continue
+			}
+			v, err := oleutil.PutProperty(policy, "FirewallEnabled", int(d.bit), true)
+			if err != nil {
+				return fmt.Errorf("开启 %s 配置集防火墙失败: %w", d.name, err)
+			}
+			if v != nil {
+				v.Clear()
+			}
+			enabledNames = append(enabledNames, d.name)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return enabledNames, nil
 }
 
 func (b *COMFirewallBackend) SyncRules(specs []FirewallRuleSpec) error {

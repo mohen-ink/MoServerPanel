@@ -74,6 +74,7 @@ type Overview struct {
 	IsAdmin        bool                  `json:"isAdmin"`
 	ClientIP       string                `json:"clientIp"`
 	RDPPort        int                   `json:"rdpPort"`
+	PanelPort      int                   `json:"panelPort"`
 	FirewallStatus FirewallStatus        `json:"firewallStatus"`
 	AuditStatus    AuditPolicyStatus     `json:"auditStatus"`
 	MonitorStatus  MonitorStatus         `json:"monitorStatus"`
@@ -1200,6 +1201,32 @@ func (m *Manager) SyncFirewallNow() error {
 	return m.fw.SyncRules(specs)
 }
 
+// EnableFirewallProfiles enables the requested Windows Firewall profile(s) via COM
+// and immediately reconciles all active Fail2Ban block rules.
+func (m *Manager) EnableFirewallProfiles(profiles []string) ([]string, FirewallStatus, error) {
+	enabled, err := m.fw.EnableProfiles(profiles)
+	if err != nil {
+		return nil, m.fw.Status(), err
+	}
+	if syncErr := m.SyncFirewallNow(); syncErr != nil {
+		log.Printf("[security] sync firewall after enabling profiles failed: %v", syncErr)
+	}
+	return enabled, m.fw.Status(), nil
+}
+
+func (m *Manager) PanelPort() int {
+	if m.ports != nil {
+		if p := m.ports.PanelPort(); p > 0 {
+			return p
+		}
+	}
+	return m.store.GetConfig().Port
+}
+
+func (m *Manager) RDPPort() int {
+	return m.rdpPort()
+}
+
 // BuildFirewallSpecs aggregates active bans into deterministic, chunked Windows Firewall rule specs.
 // Every rule stays within the MoServerPanel group with "[MSP] Fail2Ban ..." display prefix
 // and packs up to firewallChunkLimit (200) targets per rule to keep firewall lookups fast.
@@ -1344,6 +1371,7 @@ func (m *Manager) Overview(clientIP string) Overview {
 		IsAdmin:        sysinfo.IsElevated(),
 		ClientIP:       normClient,
 		RDPPort:        m.rdpPort(),
+		PanelPort:      m.PanelPort(),
 		FirewallStatus: fwStatus,
 		AuditStatus:    auditStatus,
 		MonitorStatus:  mon,

@@ -86,6 +86,7 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("PUT /api/security/policy", s.requireAuth(http.HandlerFunc(s.handleSecurityUpdatePolicy)))
 	s.mux.Handle("POST /api/security/audit/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableAudit)))
 	s.mux.Handle("POST /api/security/firewall/sync", s.requireAuth(http.HandlerFunc(s.handleSecuritySyncFirewall)))
+	s.mux.Handle("POST /api/security/firewall/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableFirewall)))
 	s.mux.Handle("GET /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleListBans)))
 	s.mux.Handle("POST /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleCreateBan)))
 	s.mux.Handle("POST /api/security/bans/{id}/permanent", s.requireAuth(http.HandlerFunc(s.handleMakeBanPermanent)))
@@ -104,6 +105,9 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/rdp/sessions/{id}/disconnect", s.requireAuth(http.HandlerFunc(s.handleRDPDisconnectSession)))
 	s.mux.Handle("POST /api/rdp/sessions/{id}/logoff", s.requireAuth(http.HandlerFunc(s.handleRDPLogoffSession)))
 	s.mux.Handle("GET /api/rdp/history", s.requireAuth(http.HandlerFunc(s.handleRDPHistory)))
+	s.mux.Handle("GET /api/rdp/accounts", s.requireAuth(http.HandlerFunc(s.handleRDPAccounts)))
+	s.mux.Handle("PUT /api/rdp/accounts/lockout-policy", s.requireAuth(http.HandlerFunc(s.handleRDPUpdateLockoutPolicy)))
+	s.mux.Handle("POST /api/rdp/accounts/unlock", s.requireAuth(http.HandlerFunc(s.handleRDPUnlockAccount)))
 
 	// Dashboard & Settings
 	s.mux.Handle("GET /api/dashboard", s.requireAuth(http.HandlerFunc(s.handleDashboard)))

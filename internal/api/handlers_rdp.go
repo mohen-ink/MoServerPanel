@@ -76,3 +76,52 @@ func (s *Server) handleRDPHistory(w http.ResponseWriter, r *http.Request) {
 		"total": len(items),
 	})
 }
+
+func (s *Server) handleRDPAccounts(w http.ResponseWriter, r *http.Request) {
+	ov, err := s.rdpMgr.AccountsOverview()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, ov)
+}
+
+func (s *Server) handleRDPUpdateLockoutPolicy(w http.ResponseWriter, r *http.Request) {
+	var req rdp.LockoutPolicy
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	updated, err := s.rdpMgr.UpdateLockoutPolicy(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	msg := "Windows 账户锁定策略已更新并立即生效"
+	if !updated.Enabled {
+		msg = "已关闭 Windows 账户锁定策略（不再因密码错误锁定本地账户）"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"policy":  updated,
+		"message": msg,
+	})
+}
+
+func (s *Server) handleRDPUnlockAccount(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	if err := s.rdpMgr.UnlockLocalUser(req.Username); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "已成功解锁本地账户 " + req.Username,
+	})
+}

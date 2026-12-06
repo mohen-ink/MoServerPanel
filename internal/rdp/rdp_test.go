@@ -33,3 +33,23 @@ func TestRDPReadAndStatusReadOnly(t *testing.T) {
 	t.Logf("RDP port=%d enabled=%v svc=%s listening=%v sessions=%d",
 		st.Port, st.Enabled, st.ServiceStatus, st.ListeningPorts, len(sessions))
 }
+
+func TestLocalAccountsAndLockoutPolicyReadOnly(t *testing.T) {
+	pol, err := GetLockoutPolicy()
+	if err != nil {
+		t.Fatalf("GetLockoutPolicy failed: %v", err)
+	}
+	users, err := ListLocalUsers()
+	if err != nil {
+		t.Fatalf("ListLocalUsers failed: %v", err)
+	}
+	if len(users) == 0 {
+		t.Fatal("expected at least 1 local Windows user")
+	}
+	t.Logf("LockoutPolicy: enabled=%v threshold=%d durMin=%d obsMin=%d",
+		pol.Enabled, pol.Threshold, pol.DurationMinutes, pol.ObservationWindowMinutes)
+	for _, u := range users {
+		t.Logf("User: name=%q admin=%v enabled=%v locked=%v badPw=%d",
+			u.Username, u.IsAdmin, u.Enabled, u.Locked, u.BadPwCount)
+	}
+}

@@ -111,6 +111,12 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
   const [enablingAudit, setEnablingAudit] = useState(false);
   const [syncingFw, setSyncingFw] = useState(false);
 
+  // Enable Windows Firewall modal
+  const [enableFwModalOpen, setEnableFwModalOpen] = useState(false);
+  const [enableFwScope, setEnableFwScope] = useState<'active' | 'all'>('active');
+  const [autoAllowEssential, setAutoAllowEssential] = useState(true);
+  const [enablingFw, setEnablingFw] = useState(false);
+
   // Manual ban modal
   const [banModalOpen, setBanModalOpen] = useState(false);
   const [banForm, setBanForm] = useState({
@@ -190,6 +196,30 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
       showToast('error', err.message);
     } finally {
       setSyncingFw(false);
+    }
+  };
+
+  const handleEnableFirewall = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEnablingFw(true);
+    try {
+      const profiles =
+        enableFwScope === 'all'
+          ? ['all']
+          : overview?.firewallStatus.activeProfiles && overview.firewallStatus.activeProfiles.length > 0
+            ? overview.firewallStatus.activeProfiles
+            : ['active'];
+      const res = await api.securityEnableFirewall({
+        profiles,
+        autoAllowEssentialPorts: autoAllowEssential,
+      });
+      showToast('success', res.message || '已成功开启 Windows 防火墙');
+      setEnableFwModalOpen(false);
+      loadAll(false);
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      setEnablingFw(false);
     }
   };
 
@@ -596,12 +626,26 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                 ? 'Windows Defender 防火墙服务（MpsSvc）未运行'
                 : 'Windows 防火墙当前处于关闭状态'
             }
+            action={
+              <Button
+                size="sm"
+                variant="primary"
+                icon={ShieldCheck}
+                onClick={() => {
+                  setEnableFwScope('active');
+                  setAutoAllowEssential(true);
+                  setEnableFwModalOpen(true);
+                }}
+              >
+                一键开启防火墙
+              </Button>
+            }
           >
             {!fw.serviceRunning
-              ? '系统防火墙服务未启动，自动写入的封禁规则无法在网络层丢弃 RDP 爆破数据包。请先在系统服务中启动 Windows Defender Firewall (MpsSvc)。'
+              ? '系统防火墙服务未启动，自动写入的封禁规则无法在网络层丢弃 RDP 爆破数据包。点击右侧可自动启动服务并开启防火墙。'
               : `当前活动网络配置集（${
                   fw.activeProfiles.length > 0 ? fw.activeProfiles.join(' / ') : '公用/专用'
-                }）未启用 Windows 防火墙，虽然规则已写入但不会实际拦截流量。请先开启对应网络配置集的 Windows 防火墙（确保已放行面板端口和 RDP 端口）。`}
+                }）未启用 Windows 防火墙，虽然规则已写入但不会实际拦截流量。可点击右侧按钮在自动放行面板与 RDP 端口后一键开启。`}
           </Alert>
         )}
 
@@ -1423,6 +1467,87 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
             </Button>
             <Button type="submit" variant="primary" loading={wlSubmitting}>
               添加到白名单
+            </Button>
+          </ModalFooter>
+        </form>
+      </Modal>
+
+      {/* Enable Windows Firewall Modal */}
+      <Modal
+        open={enableFwModalOpen}
+        title="一键开启 Windows 防火墙"
+        onClose={() => setEnableFwModalOpen(false)}
+      >
+        <form onSubmit={handleEnableFirewall} className="space-y-4">
+          <div className="rounded-lg bg-surface-2/70 border border-line p-3.5 text-xs space-y-2">
+            <div className="font-medium text-fg">当前各网络配置集状态：</div>
+            <div className="flex flex-wrap gap-2">
+              <Badge tone={fw?.domainEnabled ? 'success' : 'neutral'}>
+                域 (Domain): {fw?.domainEnabled ? '已开启' : '已关闭'}
+              </Badge>
+              <Badge tone={fw?.privateEnabled ? 'success' : 'neutral'}>
+                专用 (Private): {fw?.privateEnabled ? '已开启' : '已关闭'}
+              </Badge>
+              <Badge tone={fw?.publicEnabled ? 'success' : 'neutral'}>
+                公用 (Public): {fw?.publicEnabled ? '已开启' : '已关闭'}
+              </Badge>
+            </div>
+            {fw && fw.activeProfiles.length > 0 && (
+              <div className="text-fg-3">
+                当前服务器活动配置集：
+                <span className="font-mono text-fg font-medium ml-1">
+                  {fw.activeProfiles.join(', ')}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <Field label="开启范围">
+            <Select
+              value={enableFwScope}
+              onChange={(e) => setEnableFwScope(e.target.value as 'active' | 'all')}
+            >
+              <option value="active">
+                仅开启当前活动配置集（
+                {fw?.activeProfiles && fw.activeProfiles.length > 0
+                  ? fw.activeProfiles.join(', ')
+                  : 'Public'}
+                ，推荐）
+              </option>
+              <option value="all">开启全部配置集（Domain + Private + Public）</option>
+            </Select>
+          </Field>
+
+          <div className="rounded-lg border border-line p-3.5">
+            <Switch
+              checked={autoAllowEssential}
+              onChange={setAutoAllowEssential}
+              label="开启前自动放行关键管理端口（防锁死，强烈推荐）"
+              description={`自动检测并放行面板端口 (TCP ${overview?.panelPort || 8900})、RDP 端口 (TCP+UDP ${overview?.rdpPort || 3389}) 及运行中的内置 SSH 端口；若放行失败将自动中止开启防火墙。`}
+            />
+          </div>
+
+          <Alert tone="warning" title="业务端口提醒">
+            若服务器上运行了 Nginx（80 / 443）或其他对外业务端口，请先在「端口通行」页确认已添加对应放行规则，避免开启防火墙后拦截业务访问。
+          </Alert>
+
+          <ModalFooter>
+            {onNavigate && (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setEnableFwModalOpen(false);
+                  onNavigate('firewall');
+                }}
+              >
+                先去端口通行检查
+              </Button>
+            )}
+            <Button variant="secondary" onClick={() => setEnableFwModalOpen(false)}>
+              取消
+            </Button>
+            <Button type="submit" variant="primary" icon={ShieldCheck} loading={enablingFw}>
+              {enablingFw ? '正在开启...' : '确认开启防火墙'}
             </Button>
           </ModalFooter>
         </form>

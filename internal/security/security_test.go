@@ -25,6 +25,13 @@ func (m *mockFirewallBackend) SyncRules(specs []FirewallRuleSpec) error {
 	return nil
 }
 
+func (m *mockFirewallBackend) EnableProfiles(profiles []string) ([]string, error) {
+	if len(profiles) == 0 {
+		return []string{"Public"}, nil
+	}
+	return profiles, nil
+}
+
 func (m *mockFirewallBackend) Status() FirewallStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()

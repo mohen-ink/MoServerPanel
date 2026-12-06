@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Copy,
   History,
+  Lock,
   LogOut,
   Monitor,
   RefreshCw,
@@ -13,13 +14,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldPlus,
+  Unlock,
   Unplug,
+  UserCheck,
   Users,
   XCircle,
 } from 'lucide-react';
 import {
   api,
   formatDate,
+  LockoutPolicy,
+  RDPAccountsOverview,
   RDPLoginHistoryEntry,
   RDPSession,
   RDPStatus,
@@ -54,6 +59,7 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
   const confirmDialog = useConfirm();
 
   const [status, setStatus] = useState<RDPStatus | null>(null);
+  const [accounts, setAccounts] = useState<RDPAccountsOverview | null>(null);
   const [history, setHistory] = useState<RDPLoginHistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -63,6 +69,16 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
   const [restartService, setRestartService] = useState(false);
   const [savingPort, setSavingPort] = useState(false);
   const [restartingSvc, setRestartingSvc] = useState(false);
+
+  const [lockoutForm, setLockoutForm] = useState<LockoutPolicy>({
+    enabled: false,
+    threshold: 10,
+    durationMinutes: 15,
+    observationWindowMinutes: 15,
+  });
+  const [savingLockout, setSavingLockout] = useState(false);
+  const [unlockingUser, setUnlockingUser] = useState<string | null>(null);
+  const [showDisabledUsers, setShowDisabledUsers] = useState(false);
 
   const [historyFilter, setHistoryFilter] = useState<'all' | 'success' | 'fail'>('all');
   const [historySearch, setHistorySearch] = useState('');
@@ -79,6 +95,23 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
     }
   };
 
+  const loadAccounts = async (syncPolicyForm = false) => {
+    try {
+      const ov = await api.rdpAccounts();
+      setAccounts(ov);
+      if (syncPolicyForm) {
+        setLockoutForm({
+          enabled: ov.policy.enabled,
+          threshold: ov.policy.threshold > 0 ? ov.policy.threshold : 10,
+          durationMinutes: ov.policy.durationMinutes,
+          observationWindowMinutes: ov.policy.observationWindowMinutes || 15,
+        });
+      }
+    } catch (err: any) {
+      showToast('error', err.message || '读取本地账户与锁定策略失败');
+    }
+  };
+
   const loadHistory = async () => {
     setLoadingHistory(true);
     try {
@@ -91,9 +124,9 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
     }
   };
 
-  const loadAll = async (syncPortInput = false) => {
+  const loadAll = async (syncForms = false) => {
     setLoading(true);
-    await Promise.all([loadStatus(syncPortInput), loadHistory()]);
+    await Promise.all([loadStatus(syncForms), loadAccounts(syncForms), loadHistory()]);
     setLoading(false);
   };
 
@@ -101,6 +134,7 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
     loadAll(true);
     const timer = window.setInterval(() => {
       loadStatus(false);
+      loadAccounts(false);
     }, 8000);
     return () => window.clearInterval(timer);
   }, []);
@@ -237,6 +271,81 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
     }
   };
 
+  const handleSaveLockoutPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingLockout(true);
+    try {
+      const payload: LockoutPolicy = {
+        enabled: lockoutForm.enabled,
+        threshold: lockoutForm.enabled ? Math.max(1, Number(lockoutForm.threshold) || 10) : 0,
+        durationMinutes: Math.max(0, Number(lockoutForm.durationMinutes) || 0),
+        observationWindowMinutes: Math.max(1, Number(lockoutForm.observationWindowMinutes) || 15),
+      };
+      const res = await api.rdpUpdateLockoutPolicy(payload);
+      showToast('success', res.message || '账户锁定策略已更新');
+      await loadAccounts(true);
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      setSavingLockout(false);
+    }
+  };
+
+  const handleQuickDisableLockout = async () => {
+    const ok = await confirmDialog({
+      title: '关闭 Windows 系统账户锁定策略',
+      description:
+        '关闭后（锁定阈值 = 0），Windows 将不再因多次密码错误锁定本地账户，可彻底避免分布式肉鸡爆破 3389 导致管理员自己无法登录（请确保已启用入侵防护 Fail2Ban 与强密码）。确认关闭？',
+      confirmText: '确认关闭系统锁定',
+    });
+    if (!ok) return;
+    setSavingLockout(true);
+    try {
+      const res = await api.rdpUpdateLockoutPolicy({
+        enabled: false,
+        threshold: 0,
+        durationMinutes: lockoutForm.durationMinutes || 30,
+        observationWindowMinutes: lockoutForm.observationWindowMinutes || 30,
+      });
+      showToast('success', res.message || '已关闭 Windows 账户锁定策略');
+      await loadAccounts(true);
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      setSavingLockout(false);
+    }
+  };
+
+  const handleUnlockUser = async (username: string) => {
+    setUnlockingUser(username);
+    try {
+      const res = await api.rdpUnlockAccount(username);
+      showToast('success', res.message || `已解锁账户 ${username}`);
+      await loadAccounts(false);
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      setUnlockingUser(null);
+    }
+  };
+
+  const handleUnlockAll = async () => {
+    const lockedUsers = (accounts?.users || []).filter((u) => u.locked);
+    if (lockedUsers.length === 0) return;
+    setUnlockingUser('__all__');
+    try {
+      for (const u of lockedUsers) {
+        await api.rdpUnlockAccount(u.username);
+      }
+      showToast('success', `已解锁全部 ${lockedUsers.length} 个被锁定账户`);
+      await loadAccounts(false);
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      setUnlockingUser(null);
+    }
+  };
+
   if (loading && !status) {
     return <Loading text="正在读取远程桌面状态..." />;
   }
@@ -259,11 +368,14 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
     );
   });
 
+  const lockedUsers = (accounts?.users || []).filter((u) => u.locked);
+  const visibleUsers = (accounts?.users || []).filter((u) => showDisabledUsers || u.enabled || u.locked);
+
   return (
     <div>
       <PageHeader
         title="远程桌面管理（RDP）"
-        description="修改 RDP 监听端口并联动防火墙、管理当前在线会话与审计近期成功/失败登录记录"
+        description="修改 RDP 监听端口并联动防火墙、管理在线会话、检测/解锁本地锁定账户与审计登录记录"
         actions={
           <>
             <Button variant="secondary" icon={ShieldPlus} onClick={handleAllowCurrentPort}>
@@ -284,6 +396,30 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
 
       <div className="space-y-4">
         <AdminBanner isAdmin={status?.isAdmin ?? true} />
+
+        {lockedUsers.length > 0 && (
+          <Alert
+            tone="danger"
+            title={`检测到 ${lockedUsers.length} 个本地 Windows 账户已被系统锁定`}
+            action={
+              <Button
+                size="sm"
+                variant="danger"
+                icon={Unlock}
+                loading={unlockingUser === '__all__'}
+                onClick={handleUnlockAll}
+              >
+                一键全部解锁
+              </Button>
+            }
+          >
+            被锁定账户：
+            <strong className="font-mono text-fg mx-1">
+              {lockedUsers.map((u) => u.username).join(', ')}
+            </strong>
+            。多由分布式肉鸡爆破触发 Windows 账户锁定策略引起，可点击右侧按钮秒解，并建议在下方关闭系统账户锁定阈值或更换 RDP 端口。
+          </Alert>
+        )}
 
         {status?.portPendingRestart && (
           <Alert
@@ -492,6 +628,199 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
                       >
                         注销
                       </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+
+        {/* Local Accounts Lockout Detection & Policy */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Windows Account Lockout Policy */}
+          <Card
+            title="Windows 账户锁定策略"
+            description="防止分布式 IP 轮流爆破 3389 触发系统账户锁定，导致管理员自己无法登录"
+            icon={Lock}
+            extra={
+              accounts && (
+                <Badge tone={accounts.policy.enabled ? 'warning' : 'success'}>
+                  {accounts.policy.enabled
+                    ? `已开启（${accounts.policy.threshold} 次锁定）`
+                    : '已关闭（不会锁账号）'}
+                </Badge>
+              )
+            }
+          >
+            <form onSubmit={handleSaveLockoutPolicy} className="space-y-4">
+              <div className="rounded-lg border border-line p-3.5">
+                <Switch
+                  checked={lockoutForm.enabled}
+                  onChange={(v) => setLockoutForm((prev) => ({ ...prev, enabled: v }))}
+                  label="启用 Windows 账户锁定策略"
+                  description="关闭后等价于 net accounts /lockoutthreshold:0（推荐在已开启 Fail2Ban 防火墙封禁时关闭，避免账号被爆破锁死）"
+                />
+              </div>
+
+              {lockoutForm.enabled && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <Field label="锁定阈值（次）" hint="1 - 999 次">
+                    <Input
+                      mono
+                      type="number"
+                      min={1}
+                      max={999}
+                      required
+                      value={lockoutForm.threshold}
+                      onChange={(e) =>
+                        setLockoutForm((prev) => ({ ...prev, threshold: Number(e.target.value) }))
+                      }
+                    />
+                  </Field>
+                  <Field label="锁定时长（分钟）" hint="0 = 直到手动解锁">
+                    <Input
+                      mono
+                      type="number"
+                      min={0}
+                      max={99999}
+                      required
+                      value={lockoutForm.durationMinutes}
+                      onChange={(e) =>
+                        setLockoutForm((prev) => ({
+                          ...prev,
+                          durationMinutes: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Field label="复位窗口（分钟）" hint="须 ≤ 锁定时长">
+                    <Input
+                      mono
+                      type="number"
+                      min={1}
+                      max={99999}
+                      required
+                      value={lockoutForm.observationWindowMinutes}
+                      onChange={(e) =>
+                        setLockoutForm((prev) => ({
+                          ...prev,
+                          observationWindowMinutes: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button type="submit" variant="primary" icon={Save} loading={savingLockout}>
+                  保存锁定策略
+                </Button>
+                {accounts?.policy.enabled && (
+                  <Button
+                    variant="secondary"
+                    icon={Unlock}
+                    loading={savingLockout}
+                    onClick={handleQuickDisableLockout}
+                  >
+                    一键关闭系统账户锁定
+                  </Button>
+                )}
+              </div>
+            </form>
+          </Card>
+
+          {/* Local Windows Accounts Lock Status */}
+          <Card
+            title={`本地账户状态检测 (${visibleUsers.length})`}
+            description="实时读取 Windows SAM 本地账户锁定标记与连续错误密码计数，支持秒解锁"
+            icon={UserCheck}
+            extra={
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs text-fg-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showDisabledUsers}
+                    onChange={(e) => setShowDisabledUsers(e.target.checked)}
+                    className="rounded border-line accent-brand cursor-pointer"
+                  />
+                  显示已禁用
+                </label>
+                <IconButton
+                  icon={RefreshCw}
+                  title="刷新本地账户状态"
+                  size="sm"
+                  onClick={() => loadAccounts(false)}
+                />
+              </div>
+            }
+          >
+            {visibleUsers.length === 0 ? (
+              <EmptyState
+                icon={UserCheck}
+                title="暂无可显示的本地账户"
+                description="勾选右上角「显示已禁用」可查看全部内置本地账号。"
+              />
+            ) : (
+              <div className="space-y-2 max-h-[280px] overflow-y-auto pr-0.5">
+                {visibleUsers.map((u) => (
+                  <div
+                    key={u.username}
+                    className={cn(
+                      'flex items-center justify-between gap-3 p-3 rounded-lg border',
+                      u.locked
+                        ? 'bg-danger-soft/50 border-danger/35'
+                        : 'bg-surface-2/60 border-line'
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[13px] font-semibold font-mono text-fg">
+                          {u.username}
+                        </span>
+                        {u.isAdmin && <Badge tone="brand">管理员</Badge>}
+                        {u.locked ? (
+                          <Badge tone="danger" icon={Lock}>
+                            已锁定
+                          </Badge>
+                        ) : u.enabled ? (
+                          <Badge tone="success">正常</Badge>
+                        ) : (
+                          <Badge tone="neutral">已禁用</Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-fg-3 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        <span
+                          className={cn(
+                            'font-mono tabular-nums',
+                            u.badPwCount > 0 && 'text-warning-fg font-medium'
+                          )}
+                        >
+                          错误密码计数: {u.badPwCount}
+                        </span>
+                        {u.lastLogon && (
+                          <span className="tabular-nums">
+                            上次登录: {formatDate(u.lastLogon)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="shrink-0">
+                      {u.locked ? (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          icon={Unlock}
+                          loading={unlockingUser === u.username}
+                          onClick={() => handleUnlockUser(u.username)}
+                        >
+                          一键解锁
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-fg-3 px-2">未锁定</span>
+                      )}
                     </div>
                   </div>
                 ))}

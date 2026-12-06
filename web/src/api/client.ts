@@ -243,6 +243,7 @@ export interface SecurityOverview {
   isAdmin: boolean;
   clientIp: string;
   rdpPort: number;
+  panelPort: number;
   firewallStatus: SecurityFirewallStatus;
   auditStatus: AuditPolicyStatus;
   monitorStatus: MonitorStatus;
@@ -318,6 +319,31 @@ export interface RDPLoginHistoryEntry {
   eventId: number;
   source: string;
   detail: string;
+}
+
+export interface LockoutPolicy {
+  enabled: boolean;
+  threshold: number;
+  durationMinutes: number;
+  observationWindowMinutes: number;
+}
+
+export interface LocalUserInfo {
+  username: string;
+  fullName?: string;
+  comment?: string;
+  isAdmin: boolean;
+  enabled: boolean;
+  locked: boolean;
+  badPwCount: number;
+  lastLogon?: string;
+}
+
+export interface RDPAccountsOverview {
+  policy: LockoutPolicy;
+  users: LocalUserInfo[];
+  lockedCount: number;
+  isAdmin: boolean;
 }
 
 export interface DashboardData {
@@ -448,6 +474,20 @@ export const api = {
     ),
   securitySyncFirewall: () =>
     request<{ ok: boolean; message: string }>('/api/security/firewall/sync', { method: 'POST' }),
+  securityEnableFirewall: (payload: {
+    profiles: string[];
+    autoAllowEssentialPorts: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      enabledProfiles: string[];
+      createdRules: string[];
+      firewallStatus: SecurityFirewallStatus;
+      message: string;
+    }>('/api/security/firewall/enable', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   listBans: (namespace = '') =>
     request<{ items: BanEntry[]; total?: number }>(
       `/api/security/bans${namespace ? `?namespace=${encodeURIComponent(namespace)}` : ''}`
@@ -525,6 +565,20 @@ export const api = {
     request<{ ok: boolean }>(`/api/rdp/sessions/${sessionId}/logoff`, { method: 'POST' }),
   rdpHistory: (limit = 100) =>
     request<{ items: RDPLoginHistoryEntry[]; total: number }>(`/api/rdp/history?limit=${limit}`),
+  rdpAccounts: () => request<RDPAccountsOverview>('/api/rdp/accounts'),
+  rdpUpdateLockoutPolicy: (payload: LockoutPolicy) =>
+    request<{ ok: boolean; policy: LockoutPolicy; message: string }>(
+      '/api/rdp/accounts/lockout-policy',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+  rdpUnlockAccount: (username: string) =>
+    request<{ ok: boolean; message: string }>('/api/rdp/accounts/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ username }),
+    }),
 
   // Dashboard & Settings
   dashboard: () => request<DashboardData>('/api/dashboard'),
