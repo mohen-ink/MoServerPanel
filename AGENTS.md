@@ -43,7 +43,7 @@
 
 ### 步骤 1：确认分支状态与验证通过
 1. 确认当前处于 `main` 分支，工作区没有遗漏或未跟踪的临时文件（`git status`）。
-2. 执行本地全量构建与测试，确保前后端编译、测试和版本输出均正常：
+2. 确保本次发版对应的代码已通过本地全量构建与测试；若本轮刚刚完成全量构建与测试且未再修改业务代码（仅更新 `CHANGELOG.md` 或版本号），**无需重复构建**，可直接进入后续步骤：
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Version <X.Y.Z>
    go test ./...
