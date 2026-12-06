@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-06
+
+### Added
+- **入侵防护（Fail2Ban）中心**：在「网络与安全 → 入侵防护」中提供统一的防爆破防护，同时覆盖 **RDP 远程桌面**、**内置 SSH / SFTP** 与 **Web 面板登录**：
+  - 基于 Windows 原生 `wevtapi.dll`（`EvtSubscribe`）实时订阅 `Security (Event ID 4625)` 与 `RdpCoreTS/Operational (Event ID 140)`，内置跨源 1 对 1 去重机制，零 PowerShell 轮询开销。
+  - 通过原生 Windows 防火墙 **COM 接口（`HNetCfg.FwPolicy2`）** 毫秒级下发拦截规则，按 `MoServerPanel` 分组与 `[MSP] Fail2Ban ` 前缀隔离并按每条规则 200 个 IP/CIDR 分片聚合，避免规则膨胀。
+  - 支持各模块独立开关与固定/永久封禁阈值、按模块切换「全端口封禁」或「仅封禁目标端口」、自动检测 Windows 防火墙开启状态及 4625 登录失败审核策略（提供一键开启按钮）。
+  - 支持防误封白名单（固定免疫本机回环、可开关局域网私网段豁免、自定义 IP/CIDR 与「一键加入当前访问 IP」）、手动封禁/转永久/清空、近 24 小时攻击趋势图、高频攻击 IP / 被爆破用户名排行与审计日志，并在「系统概览」页新增入侵防护状态卡片。
+- **远程桌面管理（RDP）**：在「远程运维 → 远程桌面」中支持修改 RDP 注册表端口（可选先自动放行新端口 TCP/UDP 防火墙规则、支持带依赖服务处理的 `TermService` 安全重启，并自动联动更新端口级 Fail2Ban 规则）、基于 WTS API 查看当前在线/挂起会话并支持断开或强制注销，以及查看近期成功/失败 RDP 登录审计并一键封禁来源 IP。
+- **本地命令行应急解封**：新增 `mo-server-panel.exe unban <IP|CIDR|all> [--data-dir ...]` 命令，在误封锁定时可在服务器本地直接清理封禁记录并同步移除 Windows 防火墙封禁规则。
+
+### Changed
+- 「面板设置」页移除旧版简易内存封禁列表，所有防爆破封禁与策略统一收敛至「入侵防护」页面管理；「SSH 服务」页封禁展示兼容永久封禁与统一策略。
+
+### Fixed
+- **修复无反代站点时 Nginx 随面板自启不生效的问题**：移除启动时必须存在反代站点的限制，为 Nginx 自启增加后台退避重试与启动状态检测，并修复前端切换自启开关时意外清空自定义路径的问题。
+
 ## [0.1.4] - 2026-11-22
 
 ### Fixed
@@ -48,7 +65,8 @@
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.1...v0.1.2
