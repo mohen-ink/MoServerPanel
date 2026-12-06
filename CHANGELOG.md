@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-06
+
+### Added
+- **Nginx 反代站点与 SSL 证书智能联动**：
+  - 「绑定域名」输入框支持下拉选择已有 SSL 证书覆盖的域名（支持精确域名与泛域名 `*.example.com`），键入子域名前缀时自动推荐基于泛域名证书的补全建议，点选后自动关联对应证书并联动启用 HTTPS（默认端口自动由 80 切换为 443）。
+  - 证书列表按匹配度与有效期自动排序标注，实时校验证书是否覆盖全部绑定域名及过期/临期提醒；无匹配证书时可在新建/编辑站点弹窗内直接发起 **Let's Encrypt (ACME)** 免费证书申请，签发成功后自动回填绑定，无需离开当前表单。
+- **Nginx 反代站点与 Windows 防火墙端口联动**：
+  - 新建/编辑站点弹窗新增「Windows 防火墙端口联动」状态展示与自动放行开关（管理员权限下默认开启），保存站点时由后端自动检测并放行缺失的 TCP 监听端口（开启「301 跳转 HTTPS」时同步包含 80 端口），已有公网放行规则（含多端口与端口段）自动去重不重复创建。
+  - 反代站点列表直观展示每个站点监听端口的防火墙放行状态，新增 `POST /api/nginx/sites/{id}/allow-firewall` 接口供一键补齐放行全部缺失端口。
+- **浏览器标签页品牌图标**：新增与面板品牌风格一致的 SVG Favicon 图标。
+
 ## [0.1.7] - 2026-12-06
 
 ### Added
@@ -81,7 +92,8 @@
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.4...v0.1.5
