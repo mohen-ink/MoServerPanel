@@ -4,8 +4,15 @@ import (
 	"net/http"
 	"strconv"
 
+	"win-server-panel/internal/config"
 	"win-server-panel/internal/nginx"
+	"win-server-panel/internal/sysinfo"
 )
+
+type nginxSiteMutationResponse struct {
+	config.ProxySite
+	Firewall *nginx.SiteFirewallResult `json:"firewall,omitempty"`
+}
 
 func (s *Server) handleNginxStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.nginxMgr.Status())
@@ -91,8 +98,9 @@ func (s *Server) handleNginxLogs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListNginxSites(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":  s.nginxMgr.ListSites(),
-		"status": s.nginxMgr.Status(),
+		"items":   s.nginxMgr.ListSitesWithFirewall(),
+		"status":  s.nginxMgr.Status(),
+		"isAdmin": sysinfo.IsElevated(),
 	})
 }
 
@@ -102,12 +110,15 @@ func (s *Server) handleCreateNginxSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
-	site, err := s.nginxMgr.CreateSite(req)
+	site, fwRes, err := s.nginxMgr.CreateSiteWithResult(r.Context(), req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, site)
+	writeJSON(w, http.StatusCreated, nginxSiteMutationResponse{
+		ProxySite: site,
+		Firewall:  fwRes,
+	})
 }
 
 func (s *Server) handleUpdateNginxSite(w http.ResponseWriter, r *http.Request) {
@@ -117,12 +128,25 @@ func (s *Server) handleUpdateNginxSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
-	site, err := s.nginxMgr.UpdateSite(id, req)
+	site, fwRes, err := s.nginxMgr.UpdateSiteWithResult(r.Context(), id, req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, site)
+	writeJSON(w, http.StatusOK, nginxSiteMutationResponse{
+		ProxySite: site,
+		Firewall:  fwRes,
+	})
+}
+
+func (s *Server) handleAllowNginxSiteFirewall(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	res, err := s.nginxMgr.AllowSiteFirewall(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleDeleteNginxSite(w http.ResponseWriter, r *http.Request) {

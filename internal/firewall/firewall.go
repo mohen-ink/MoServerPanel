@@ -198,6 +198,32 @@ func (m *Manager) ListManagedRules() []config.FirewallRule {
 	return m.store.ListFirewallRules()
 }
 
+// EnsureTCPPortAllowed ensures an enabled public TCP Allow rule exists for port.
+// Returns (false, nil) when the port is already covered by an existing managed rule.
+func (m *Manager) EnsureTCPPortAllowed(ctx context.Context, port int, ruleName, remark string) (bool, error) {
+	if port < 1 || port > 65535 {
+		return false, fmt.Errorf("端口号超出范围: %d（须在 1-65535）", port)
+	}
+	if m.HasPublicAllowRule("TCP", port) {
+		return false, nil
+	}
+	if strings.TrimSpace(ruleName) == "" {
+		ruleName = fmt.Sprintf("Allow-TCP-%d", port)
+	}
+	if _, err := m.CreateRule(ctx, RuleInput{
+		Name:          ruleName,
+		Protocol:      "TCP",
+		Port:          strconv.Itoa(port),
+		Action:        "Allow",
+		RemoteAddress: "Any",
+		Enabled:       true,
+		Remark:        remark,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (m *Manager) CreateRule(ctx context.Context, raw RuleInput) (config.FirewallRule, error) {
 	if !sysinfo.IsElevated() {
 		return config.FirewallRule{}, ErrElevationRequired

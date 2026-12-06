@@ -143,6 +143,7 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("PUT /api/nginx/sites/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateNginxSite)))
 	s.mux.Handle("DELETE /api/nginx/sites/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteNginxSite)))
 	s.mux.Handle("GET /api/nginx/sites/{id}/preview", s.requireAuth(http.HandlerFunc(s.handlePreviewNginxSite)))
+	s.mux.Handle("POST /api/nginx/sites/{id}/allow-firewall", s.requireAuth(http.HandlerFunc(s.handleAllowNginxSiteFirewall)))
 
 	// Certificates & ACME & DNS Accounts
 	s.mux.Handle("GET /api/certs", s.requireAuth(http.HandlerFunc(s.handleListCerts)))

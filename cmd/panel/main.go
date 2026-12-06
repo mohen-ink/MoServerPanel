@@ -98,6 +98,7 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 	sysCollector := sysinfo.NewCollector()
 	fwMgr := firewall.NewManager(store)
 	nginxMgr := nginx.NewManager(store)
+	nginxMgr.SetFirewallManager(fwMgr)
 	acmeMgr := acme.NewManager(store, nginxMgr)
 	sshMgr := sshserver.NewManager(store, limiter)
 	rdpMgr := rdp.NewManager(store, fwMgr)

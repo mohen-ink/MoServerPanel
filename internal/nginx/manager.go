@@ -2,6 +2,7 @@ package nginx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -43,15 +44,59 @@ type SiteInput struct {
 	RealIPHeaders     bool     `json:"realIpHeaders"`
 	ClientMaxBodySize string   `json:"clientMaxBodySize"`
 	CustomConfig      string   `json:"customConfig"`
+	AutoAllowFirewall bool     `json:"autoAllowFirewall,omitempty"`
+}
+
+type FirewallPortManager interface {
+	HasPublicAllowRule(proto string, port int) bool
+	EnsureTCPPortAllowed(ctx context.Context, port int, ruleName, remark string) (bool, error)
+}
+
+type SiteFirewallResult struct {
+	RequiredPorts []int  `json:"requiredPorts"`
+	AllowedPorts  []int  `json:"allowedPorts"`
+	SkippedPorts  []int  `json:"skippedPorts"`
+	MissingPorts  []int  `json:"missingPorts"`
+	Error         string `json:"error,omitempty"`
+}
+
+type SiteListItem struct {
+	config.ProxySite
+	FirewallPorts   []int `json:"firewallPorts"`
+	FirewallMissing []int `json:"firewallMissing"`
+	FirewallAllowed bool  `json:"firewallAllowed"`
 }
 
 type Manager struct {
 	mu    sync.Mutex
 	store *config.Store
+	fwMgr FirewallPortManager
 }
 
 func NewManager(store *config.Store) *Manager {
 	return &Manager{store: store}
+}
+
+func (m *Manager) SetFirewallManager(fw FirewallPortManager) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fwMgr = fw
+}
+
+func SiteRequiredPorts(site config.ProxySite) []int {
+	listenPort := site.ListenPort
+	if listenPort <= 0 {
+		if site.SSL {
+			listenPort = 443
+		} else {
+			listenPort = 80
+		}
+	}
+	ports := []int{listenPort}
+	if site.SSL && site.ForceHTTPS && listenPort != 80 {
+		ports = append(ports, 80)
+	}
+	return ports
 }
 
 func (m *Manager) NginxDir() string {
@@ -443,6 +488,118 @@ func (m *Manager) validateSiteInput(in SiteInput) (SiteInput, error) {
 
 func (m *Manager) ListSites() []config.ProxySite {
 	return m.store.ListProxies()
+}
+
+func (m *Manager) ListSitesWithFirewall() []SiteListItem {
+	sites := m.store.ListProxies()
+	m.mu.Lock()
+	fw := m.fwMgr
+	m.mu.Unlock()
+
+	items := make([]SiteListItem, 0, len(sites))
+	for _, site := range sites {
+		ports := SiteRequiredPorts(site)
+		missing := make([]int, 0)
+		for _, p := range ports {
+			if fw == nil || !fw.HasPublicAllowRule("TCP", p) {
+				missing = append(missing, p)
+			}
+		}
+		items = append(items, SiteListItem{
+			ProxySite:       site,
+			FirewallPorts:   ports,
+			FirewallMissing: missing,
+			FirewallAllowed: len(missing) == 0,
+		})
+	}
+	return items
+}
+
+func (m *Manager) EnsureSiteFirewall(ctx context.Context, site config.ProxySite) SiteFirewallResult {
+	required := SiteRequiredPorts(site)
+	res := SiteFirewallResult{
+		RequiredPorts: required,
+		AllowedPorts:  make([]int, 0),
+		SkippedPorts:  make([]int, 0),
+		MissingPorts:  make([]int, 0),
+	}
+
+	m.mu.Lock()
+	fw := m.fwMgr
+	m.mu.Unlock()
+
+	if fw == nil {
+		res.MissingPorts = append(res.MissingPorts, required...)
+		res.Error = "防火墙管理器未初始化"
+		return res
+	}
+
+	errSeen := make(map[string]bool)
+	errMsgs := make([]string, 0)
+	for _, port := range required {
+		ruleName := fmt.Sprintf("Nginx-%s-%d", site.Name, port)
+		remark := fmt.Sprintf("为 Nginx 站点「%s」放行监听端口 %d", site.Name, port)
+		if port == 80 && site.SSL && site.ForceHTTPS && site.ListenPort != 80 {
+			ruleName = fmt.Sprintf("Nginx-%s-80-HTTP", site.Name)
+			remark = fmt.Sprintf("为 Nginx 站点「%s」放行 80 端口（HTTP 跳转 HTTPS）", site.Name)
+		}
+		created, err := fw.EnsureTCPPortAllowed(ctx, port, ruleName, remark)
+		if err != nil {
+			res.MissingPorts = append(res.MissingPorts, port)
+			msg := err.Error()
+			if !errSeen[msg] {
+				errSeen[msg] = true
+				errMsgs = append(errMsgs, msg)
+			}
+			continue
+		}
+		if created {
+			res.AllowedPorts = append(res.AllowedPorts, port)
+		} else {
+			res.SkippedPorts = append(res.SkippedPorts, port)
+		}
+	}
+
+	if len(errMsgs) > 0 {
+		res.Error = strings.Join(errMsgs, "；")
+	}
+	return res
+}
+
+func (m *Manager) AllowSiteFirewall(ctx context.Context, id string) (SiteFirewallResult, error) {
+	site, ok := m.store.GetProxy(id)
+	if !ok {
+		return SiteFirewallResult{}, errors.New("站点不存在")
+	}
+	res := m.EnsureSiteFirewall(ctx, site)
+	if res.Error != "" && len(res.AllowedPorts) == 0 {
+		return res, errors.New(res.Error)
+	}
+	return res, nil
+}
+
+func (m *Manager) CreateSiteWithResult(ctx context.Context, raw SiteInput) (config.ProxySite, *SiteFirewallResult, error) {
+	site, err := m.CreateSite(raw)
+	if err != nil {
+		return config.ProxySite{}, nil, err
+	}
+	if !raw.AutoAllowFirewall {
+		return site, nil, nil
+	}
+	fwRes := m.EnsureSiteFirewall(ctx, site)
+	return site, &fwRes, nil
+}
+
+func (m *Manager) UpdateSiteWithResult(ctx context.Context, id string, raw SiteInput) (config.ProxySite, *SiteFirewallResult, error) {
+	site, err := m.UpdateSite(id, raw)
+	if err != nil {
+		return config.ProxySite{}, nil, err
+	}
+	if !raw.AutoAllowFirewall {
+		return site, nil, nil
+	}
+	fwRes := m.EnsureSiteFirewall(ctx, site)
+	return site, &fwRes, nil
 }
 
 func (m *Manager) CreateSite(raw SiteInput) (config.ProxySite, error) {

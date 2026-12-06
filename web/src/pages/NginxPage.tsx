@@ -1,24 +1,41 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  ChevronDown,
   Code2,
   Edit2,
   FileText,
   Globe,
+  KeyRound,
   Lock,
   Play,
   Plus,
   RefreshCw,
   RotateCw,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
   ShieldPlus,
+  Sparkles,
   Square,
   Trash2,
 } from 'lucide-react';
-import { api, Certificate, NginxStatus, ProxySite } from '../api/client';
 import {
+  api,
+  Certificate,
+  DNSAccount,
+  FirewallRule,
+  formatDate,
+  NginxStatus,
+  ProxySite,
+} from '../api/client';
+import {
+  Alert,
   Badge,
   Button,
   Card,
+  cn,
   CodeBlock,
   EmptyState,
   Field,
@@ -41,6 +58,25 @@ import {
   useConfirm,
   useToast,
 } from '../components/UI';
+import {
+  buildCertDomainOptions,
+  certDaysLeft,
+  evaluateCertCoverage,
+  findBestMatchingCert,
+  isCertExpired,
+  isCertExpiringSoon,
+  isPortCoveredByFirewallRules,
+  normalizeDomain,
+  parseDomainsText,
+} from '../utils/certMatch';
+
+const PROVIDER_LABELS: Record<string, string> = {
+  cloudflare: 'Cloudflare',
+  alidns: '阿里云 DNS',
+};
+
+const providerLabel = (provider?: string) =>
+  (provider && PROVIDER_LABELS[provider.toLowerCase()]) || provider || '-';
 
 const defaultSiteForm = {
   name: '',
@@ -55,7 +91,36 @@ const defaultSiteForm = {
   realIpHeaders: true,
   clientMaxBodySize: '50m',
   customConfig: '',
+  autoAllowFirewall: true,
 };
+
+interface QuickAcmeForm {
+  name: string;
+  domainsText: string;
+  email: string;
+  challengeMode: 'dns' | 'http01';
+  dnsAccountId: string;
+  autoRenew: boolean;
+  staging: boolean;
+}
+
+const defaultQuickAcmeForm: QuickAcmeForm = {
+  name: '',
+  domainsText: '',
+  email: '',
+  challengeMode: 'dns',
+  dnsAccountId: '',
+  autoRenew: true,
+  staging: false,
+};
+
+function splitLastDomainSegment(text: string): { prefix: string; currentToken: string } {
+  const match = text.match(/^(.*[\s,])([^\s,]*)$/);
+  if (!match) {
+    return { prefix: '', currentToken: text.trim() };
+  }
+  return { prefix: match[1], currentToken: match[2].trim() };
+}
 
 export const NginxPage: React.FC = () => {
   const { showToast } = useToast();
@@ -63,12 +128,29 @@ export const NginxPage: React.FC = () => {
   const [status, setStatus] = useState<NginxStatus | null>(null);
   const [sites, setSites] = useState<ProxySite[]>([]);
   const [certs, setCerts] = useState<Certificate[]>([]);
+  const [dnsAccounts, setDnsAccounts] = useState<DNSAccount[]>([]);
+  const [fwRules, setFwRules] = useState<FirewallRule[]>([]);
+  const [isAdmin, setIsAdmin] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
+  const [allowingSiteId, setAllowingSiteId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState({ ...defaultSiteForm });
   const [saving, setSaving] = useState(false);
+  const [userDisabledSsl, setUserDisabledSsl] = useState(false);
+
+  // Domain selector combobox state
+  const [domainDropdownOpen, setDomainDropdownOpen] = useState(false);
+  const [showAllCertDomains, setShowAllCertDomains] = useState(false);
+  const domainComboRef = useRef<HTMLDivElement>(null);
+  const domainInputRef = useRef<HTMLInputElement>(null);
+
+  // Inline Quick ACME Certificate Modal state (returns seamlessly to site modal)
+  const [quickAcmeOpen, setQuickAcmeOpen] = useState(false);
+  const [quickAcmeForm, setQuickAcmeForm] = useState<QuickAcmeForm>({ ...defaultQuickAcmeForm });
+  const [issuingCert, setIssuingCert] = useState(false);
+  const [allowingPort80, setAllowingPort80] = useState(false);
 
   const [previewConf, setPreviewConf] = useState<string | null>(null);
   const [logsModal, setLogsModal] = useState(false);
@@ -77,10 +159,18 @@ export const NginxPage: React.FC = () => {
 
   const load = async () => {
     try {
-      const [sRes, cRes] = await Promise.all([api.listNginxSites(), api.listCerts()]);
+      const [sRes, cRes, dRes, fwRes] = await Promise.all([
+        api.listNginxSites(),
+        api.listCerts(),
+        api.listDNSAccounts(),
+        api.listFirewallRules(),
+      ]);
       setSites(sRes.items || []);
       setStatus(sRes.status);
       setCerts(cRes.items || []);
+      setDnsAccounts(dRes.items || []);
+      setFwRules(fwRes.items || []);
+      setIsAdmin(sRes.isAdmin ?? fwRes.isAdmin ?? true);
     } catch (err: any) {
       showToast('error', err.message);
     }
@@ -89,6 +179,123 @@ export const NginxPage: React.FC = () => {
   useEffect(() => {
     load();
   }, []);
+
+  // Close domain dropdown when clicking outside
+  useEffect(() => {
+    if (!domainDropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (domainComboRef.current && !domainComboRef.current.contains(e.target as Node)) {
+        setDomainDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [domainDropdownOpen]);
+
+  const certDomainOptions = useMemo(() => buildCertDomainOptions(certs), [certs]);
+  const siteDomains = useMemo(() => parseDomainsText(form.domainsText), [form.domainsText]);
+
+  const bestMatchCert = useMemo(
+    () => findBestMatchingCert(certs, siteDomains),
+    [certs, siteDomains]
+  );
+
+  const selectedCert = useMemo(
+    () => certs.find((c) => c.id === form.certId) || null,
+    [certs, form.certId]
+  );
+
+  const selectedCertCoverage = useMemo(() => {
+    if (!selectedCert || siteDomains.length === 0) return null;
+    return evaluateCertCoverage(selectedCert, siteDomains);
+  }, [selectedCert, siteDomains]);
+
+  const sortedCertOptions = useMemo(() => {
+    return certs
+      .map((cert) => ({
+        cert,
+        coverage: evaluateCertCoverage(cert, siteDomains),
+        expired: isCertExpired(cert),
+        daysLeft: certDaysLeft(cert),
+      }))
+      .sort((a, b) => {
+        const score = (x: {
+          coverage: { fullMatch: boolean; partialMatch: boolean };
+          expired: boolean;
+        }) => {
+          if (x.coverage.fullMatch && !x.expired) return 0;
+          if (x.coverage.partialMatch && !x.expired) return 1;
+          if (!x.expired) return 2;
+          if (x.coverage.fullMatch) return 3;
+          return 4;
+        };
+        const diff = score(a) - score(b);
+        if (diff !== 0) return diff;
+        return b.daysLeft - a.daysLeft;
+      });
+  }, [certs, siteDomains]);
+
+  // Domain dropdown suggestions: wildcard prefix expansion + existing cert domains
+  const { currentToken } = useMemo(
+    () => splitLastDomainSegment(form.domainsText),
+    [form.domainsText]
+  );
+
+  const wildcardCompletions = useMemo(() => {
+    const tok = normalizeDomain(currentToken);
+    if (showAllCertDomains || !tok || tok.includes('.') || tok.includes('*')) return [];
+    if (!/^[a-z0-9-]+$/i.test(tok)) return [];
+    const seen = new Set<string>();
+    const results: Array<{
+      domain: string;
+      wildcardPattern: string;
+      certId: string;
+      certName: string;
+      daysLeft: number;
+    }> = [];
+    for (const opt of certDomainOptions) {
+      if (!opt.isWildcard || !opt.wildcardBase || opt.expired) continue;
+      const candidate = `${tok}.${opt.wildcardBase}`;
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      results.push({
+        domain: candidate,
+        wildcardPattern: opt.domain,
+        certId: opt.certId,
+        certName: opt.certName,
+        daysLeft: opt.daysLeft,
+      });
+    }
+    return results;
+  }, [currentToken, showAllCertDomains, certDomainOptions]);
+
+  const filteredCertDomainOptions = useMemo(() => {
+    if (showAllCertDomains || !currentToken) return certDomainOptions;
+    const q = normalizeDomain(currentToken);
+    return certDomainOptions.filter(
+      (opt) => opt.domain.includes(q) || opt.certName.toLowerCase().includes(q)
+    );
+  }, [certDomainOptions, currentToken, showAllCertDomains]);
+
+  // Firewall ports required for current form
+  const formRequiredPorts = useMemo(() => {
+    const p = Number(form.listenPort);
+    const ports: number[] = [];
+    if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+      ports.push(p);
+    }
+    if (form.ssl && form.forceHttps && p !== 80) {
+      ports.push(80);
+    }
+    return ports;
+  }, [form.listenPort, form.ssl, form.forceHttps]);
+
+  const formMissingPorts = useMemo(
+    () => formRequiredPorts.filter((p) => !isPortCoveredByFirewallRules(fwRules, p)),
+    [formRequiredPorts, fwRules]
+  );
+
+  const port80Allowed = useMemo(() => isPortCoveredByFirewallRules(fwRules, 80), [fwRules]);
 
   const runAction = async (label: string, fn: () => Promise<any>) => {
     setBusyAction(true);
@@ -110,12 +317,21 @@ export const NginxPage: React.FC = () => {
 
   const openCreate = () => {
     setEditingId(null);
-    setForm({ ...defaultSiteForm });
+    setUserDisabledSsl(false);
+    setDomainDropdownOpen(false);
+    setShowAllCertDomains(false);
+    setForm({
+      ...defaultSiteForm,
+      autoAllowFirewall: isAdmin,
+    });
     setModalOpen(true);
   };
 
   const openEdit = (s: ProxySite) => {
     setEditingId(s.id);
+    setUserDisabledSsl(!s.ssl);
+    setDomainDropdownOpen(false);
+    setShowAllCertDomains(false);
     setForm({
       name: s.name,
       enabled: s.enabled,
@@ -129,13 +345,253 @@ export const NginxPage: React.FC = () => {
       realIpHeaders: s.realIpHeaders,
       clientMaxBodySize: s.clientMaxBodySize || '50m',
       customConfig: s.customConfig || '',
+      autoAllowFirewall: isAdmin,
     });
     setModalOpen(true);
+  };
+
+  const handleDomainsInputChange = (nextText: string) => {
+    const nextDomains = parseDomainsText(nextText);
+    const nextBest = findBestMatchingCert(certs, nextDomains);
+    setShowAllCertDomains(false);
+
+    if (certDomainOptions.length > 0) {
+      const { currentToken: nextTok } = splitLastDomainSegment(nextText);
+      const normTok = normalizeDomain(nextTok);
+      const hasWildcardSuggestion =
+        Boolean(normTok) &&
+        !normTok.includes('.') &&
+        !normTok.includes('*') &&
+        /^[a-z0-9-]+$/i.test(normTok) &&
+        certDomainOptions.some((o) => o.isWildcard && !o.expired);
+      const hasDirectMatch =
+        !normTok ||
+        certDomainOptions.some(
+          (o) => o.domain.includes(normTok) || o.certName.toLowerCase().includes(normTok)
+        );
+      setDomainDropdownOpen(hasWildcardSuggestion || hasDirectMatch);
+    }
+
+    setForm((prev) => {
+      let nextCertId = prev.certId;
+      if (prev.ssl && nextBest && !isCertExpired(nextBest)) {
+        const curCert = certs.find((c) => c.id === prev.certId);
+        const curCoversAll =
+          curCert &&
+          !isCertExpired(curCert) &&
+          evaluateCertCoverage(curCert, nextDomains).fullMatch;
+        if (!curCoversAll) {
+          nextCertId = nextBest.id;
+        }
+      }
+      return {
+        ...prev,
+        domainsText: nextText,
+        certId: nextCertId,
+      };
+    });
+  };
+
+  const handlePickCertDomain = (
+    pickedDomain: string,
+    pickedCertId: string,
+    selectWildcardStar = false
+  ) => {
+    const existingList = parseDomainsText(form.domainsText);
+    const normalizedPicked = normalizeDomain(pickedDomain);
+    const { prefix, currentToken: token } = splitLastDomainSegment(form.domainsText);
+
+    let nextText = form.domainsText;
+    let insertedStart = 0;
+
+    if (existingList.includes(normalizedPicked)) {
+      // Already in list; keep text as-is and just link cert
+      nextText = form.domainsText;
+      insertedStart = form.domainsText.toLowerCase().indexOf(normalizedPicked);
+    } else if (!form.domainsText.trim()) {
+      nextText = normalizedPicked;
+      insertedStart = 0;
+    } else if (showAllCertDomains && token && token.includes('.')) {
+      const base = form.domainsText.replace(/[,\s]+$/, '');
+      nextText = `${base}, ${normalizedPicked}`;
+      insertedStart = base.length + 2;
+    } else if (prefix) {
+      const cleanPrefix = prefix.replace(/\s*$/, ' ');
+      nextText = `${cleanPrefix}${normalizedPicked}`;
+      insertedStart = cleanPrefix.length;
+    } else {
+      nextText = normalizedPicked;
+      insertedStart = 0;
+    }
+
+    const nextDomains = parseDomainsText(nextText);
+    const bestForAll = findBestMatchingCert(certs, nextDomains);
+    const targetCertId =
+      bestForAll && !isCertExpired(bestForAll) ? bestForAll.id : pickedCertId;
+
+    setDomainDropdownOpen(false);
+    setShowAllCertDomains(false);
+
+    setForm((prev) => {
+      const shouldEnableSsl = prev.ssl || !userDisabledSsl;
+      const nextListenPort =
+        shouldEnableSsl && !prev.ssl && prev.listenPort === 80 ? 443 : prev.listenPort;
+      return {
+        ...prev,
+        domainsText: nextText,
+        ssl: shouldEnableSsl,
+        certId: shouldEnableSsl ? targetCertId : prev.certId,
+        listenPort: nextListenPort,
+      };
+    });
+
+    if (selectWildcardStar && normalizedPicked.startsWith('*.') && insertedStart >= 0) {
+      requestAnimationFrame(() => {
+        const el = domainInputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(insertedStart, insertedStart + 1);
+        }
+      });
+    } else {
+      requestAnimationFrame(() => {
+        domainInputRef.current?.focus();
+      });
+    }
+  };
+
+  const handleToggleSsl = (checked: boolean) => {
+    setUserDisabledSsl(!checked);
+    setForm((prev) => {
+      let nextCertId = prev.certId;
+      if (checked) {
+        const curCert = certs.find((c) => c.id === prev.certId);
+        const curValid =
+          curCert &&
+          (siteDomains.length === 0 || evaluateCertCoverage(curCert, siteDomains).fullMatch);
+        if ((!nextCertId || !curValid) && bestMatchCert) {
+          nextCertId = bestMatchCert.id;
+        }
+      }
+      return {
+        ...prev,
+        ssl: checked,
+        certId: nextCertId,
+        listenPort:
+          checked && prev.listenPort === 80
+            ? 443
+            : !checked && prev.listenPort === 443
+              ? 80
+              : prev.listenPort,
+      };
+    });
+  };
+
+  const handleOneClickEnableMatchedCert = (cert: Certificate) => {
+    setUserDisabledSsl(false);
+    setForm((prev) => ({
+      ...prev,
+      ssl: true,
+      certId: cert.id,
+      listenPort: prev.listenPort === 80 ? 443 : prev.listenPort,
+    }));
+  };
+
+  const openQuickAcmeModal = () => {
+    const lastEmail = certs.find((c) => c.source === 'acme' && c.acmeEmail)?.acmeEmail || '';
+    const defaultDnsId = dnsAccounts[0]?.id || '';
+    const prefillDomains = siteDomains.join(', ');
+    setQuickAcmeForm({
+      name: '',
+      domainsText: prefillDomains,
+      email: quickAcmeForm.email || lastEmail,
+      challengeMode: defaultDnsId ? 'dns' : 'http01',
+      dnsAccountId: defaultDnsId,
+      autoRenew: true,
+      staging: false,
+    });
+    setDomainDropdownOpen(false);
+    setModalOpen(false);
+    setQuickAcmeOpen(true);
+  };
+
+  const closeQuickAcmeModal = () => {
+    setQuickAcmeOpen(false);
+    setModalOpen(true);
+  };
+
+  const handleQuickAllowPort80ForAcme = async () => {
+    setAllowingPort80(true);
+    try {
+      await api.createFirewallRule({
+        name: 'Nginx-ACME-HTTP-80',
+        protocol: 'TCP',
+        port: '80',
+        action: 'Allow',
+        remoteAddress: 'Any',
+        enabled: true,
+        remark: '放行 80 端口用于 Let’s Encrypt HTTP-01 验证',
+      });
+      const fwRes = await api.listFirewallRules();
+      setFwRules(fwRes.items || []);
+      showToast('success', '已放行防火墙 TCP 80 端口');
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      setAllowingPort80(false);
+    }
+  };
+
+  const handleQuickIssueACME = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (quickAcmeForm.challengeMode === 'dns' && !quickAcmeForm.dnsAccountId) {
+      showToast('error', '请先在「SSL 证书」页添加 DNS 账号，或切换为 HTTP-01 验证');
+      return;
+    }
+
+    const reqDomains = parseDomainsText(quickAcmeForm.domainsText);
+    if (reqDomains.length === 0) {
+      showToast('error', '请至少填写一个有效域名');
+      return;
+    }
+
+    setIssuingCert(true);
+    try {
+      const created = await api.issueACMECert({
+        name: quickAcmeForm.name.trim(),
+        domains: reqDomains,
+        email: quickAcmeForm.email.trim(),
+        challenge: quickAcmeForm.challengeMode === 'http01' ? 'http01' : 'dns',
+        dnsAccountId:
+          quickAcmeForm.challengeMode === 'dns' ? quickAcmeForm.dnsAccountId : undefined,
+        autoRenew: quickAcmeForm.autoRenew,
+        staging: quickAcmeForm.staging,
+      });
+
+      setCerts((prev) => [...prev, created]);
+      setUserDisabledSsl(false);
+      setForm((prev) => ({
+        ...prev,
+        domainsText: prev.domainsText.trim() ? prev.domainsText : (created.domains || []).join(', '),
+        ssl: true,
+        certId: created.id,
+        listenPort: prev.listenPort === 80 ? 443 : prev.listenPort,
+      }));
+      showToast('success', `证书「${created.name}」申请成功，已自动关联到当前站点`);
+      setQuickAcmeOpen(false);
+      setModalOpen(true);
+      load();
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      setIssuingCert(false);
+    }
   };
 
   const handleSaveSite = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    const shouldAutoAllow = isAdmin && form.autoAllowFirewall && formMissingPorts.length > 0;
     const payload = {
       name: form.name.trim(),
       enabled: form.enabled,
@@ -152,15 +608,30 @@ export const NginxPage: React.FC = () => {
       realIpHeaders: form.realIpHeaders,
       clientMaxBodySize: form.clientMaxBodySize.trim() || '50m',
       customConfig: form.customConfig,
+      autoAllowFirewall: shouldAutoAllow,
     };
     try {
-      if (editingId) {
-        await api.updateNginxSite(editingId, payload);
-        showToast('success', '反代站点已更新并完成 Nginx 校验');
+      const res = editingId
+        ? await api.updateNginxSite(editingId, payload)
+        : await api.createNginxSite(payload);
+
+      const baseMsg = editingId
+        ? '反代站点已更新并完成 Nginx 校验'
+        : '反代站点已创建并完成 Nginx 校验';
+
+      if (res.firewall?.allowedPorts && res.firewall.allowedPorts.length > 0) {
+        showToast(
+          'success',
+          `${baseMsg}，并已自动放行防火墙 TCP ${res.firewall.allowedPorts.join(', ')} 端口`
+        );
       } else {
-        await api.createNginxSite(payload);
-        showToast('success', '反代站点已创建并完成 Nginx 校验');
+        showToast('success', baseMsg);
       }
+
+      if (res.firewall?.error) {
+        showToast('error', `防火墙自动放行失败：${res.firewall.error}`);
+      }
+
       setModalOpen(false);
       load();
     } catch (err: any) {
@@ -197,19 +668,22 @@ export const NginxPage: React.FC = () => {
   };
 
   const handleQuickAllowPort = async (s: ProxySite) => {
+    setAllowingSiteId(s.id);
     try {
-      await api.createFirewallRule({
-        name: `Nginx-${s.name}-${s.listenPort}`,
-        protocol: 'TCP',
-        port: String(s.listenPort),
-        action: 'Allow',
-        remoteAddress: 'Any',
-        enabled: true,
-        remark: `为 Nginx 站点「${s.name}」放行端口`,
-      });
-      showToast('success', `已放行防火墙 TCP ${s.listenPort} 端口`);
+      const res = await api.allowNginxSiteFirewall(s.id);
+      if (res.allowedPorts && res.allowedPorts.length > 0) {
+        showToast('success', `已放行防火墙 TCP ${res.allowedPorts.join(', ')} 端口`);
+      } else {
+        showToast('info', `所需端口 (TCP ${(res.requiredPorts || [s.listenPort]).join(', ')}) 均已放行，无需重复创建`);
+      }
+      if (res.error) {
+        showToast('error', `部分端口放行失败：${res.error}`);
+      }
+      load();
     } catch (err: any) {
       showToast('error', err.message);
+    } finally {
+      setAllowingSiteId(null);
     }
   };
 
@@ -234,6 +708,10 @@ export const NginxPage: React.FC = () => {
       showToast('error', err.message);
     }
   };
+
+  const selectedCertExpired = selectedCert ? isCertExpired(selectedCert) : false;
+  const selectedCertExpiringSoon = selectedCert ? isCertExpiringSoon(selectedCert) : false;
+  const selectedCertDays = selectedCert ? certDaysLeft(selectedCert) : 0;
 
   return (
     <div>
@@ -353,62 +831,97 @@ export const NginxPage: React.FC = () => {
                 </tr>
               </THead>
               <TBody>
-                {sites.map((s) => (
-                  <Tr key={s.id}>
-                    <Td className="font-medium text-fg">{s.name}</Td>
-                    <Td>
-                      <div className="font-mono text-[12.5px] text-fg">
-                        {s.domains && s.domains.length > 0 ? s.domains.join(', ') : '* (任意域名)'}
-                      </div>
-                      <div className="text-xs text-fg-2 font-mono mt-0.5">:{s.listenPort}</div>
-                    </Td>
-                    <Td className="font-mono text-[12.5px] text-fg">{s.upstream}</Td>
-                    <Td>
-                      <div className="flex flex-wrap gap-1">
-                        {s.ssl && (
-                          <Badge tone="success" icon={Lock}>
-                            HTTPS
-                          </Badge>
-                        )}
-                        {s.webSocket && <Badge tone="brand">WS</Badge>}
-                        {s.forceHttps && <Badge tone="neutral">301→HTTPS</Badge>}
-                      </div>
-                    </Td>
-                    <Td>
-                      <StatusBadge active={s.enabled} activeText="已启用" inactiveText="已停用" />
-                    </Td>
-                    <Td align="right" className="whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-1">
-                        <IconButton
-                          icon={ShieldPlus}
-                          tone="brand"
-                          size="sm"
-                          title={`放行防火墙 ${s.listenPort} 端口`}
-                          onClick={() => handleQuickAllowPort(s)}
-                        />
-                        <IconButton
-                          icon={Code2}
-                          size="sm"
-                          title="查看生成配置"
-                          onClick={() => handlePreview(s)}
-                        />
-                        <IconButton
-                          icon={Edit2}
-                          size="sm"
-                          title="编辑"
-                          onClick={() => openEdit(s)}
-                        />
-                        <IconButton
-                          icon={Trash2}
-                          tone="danger"
-                          size="sm"
-                          title="删除"
-                          onClick={() => handleDeleteSite(s)}
-                        />
-                      </div>
-                    </Td>
-                  </Tr>
-                ))}
+                {sites.map((s) => {
+                  const fwPorts =
+                    s.firewallPorts && s.firewallPorts.length > 0
+                      ? s.firewallPorts
+                      : s.ssl && s.forceHttps && s.listenPort !== 80
+                        ? [s.listenPort, 80]
+                        : [s.listenPort];
+                  const fwMissing = s.firewallMissing || [];
+                  const fwAllowed = s.firewallAllowed ?? fwMissing.length === 0;
+                  return (
+                    <Tr key={s.id}>
+                      <Td className="font-medium text-fg">{s.name}</Td>
+                      <Td>
+                        <div className="font-mono text-[12.5px] text-fg">
+                          {s.domains && s.domains.length > 0 ? s.domains.join(', ') : '* (任意域名)'}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <span className="text-xs text-fg-2 font-mono">
+                            :{s.listenPort}
+                            {s.ssl && s.forceHttps && s.listenPort !== 80 ? ' + :80' : ''}
+                          </span>
+                          {fwAllowed ? (
+                            <Badge tone="success" icon={ShieldCheck}>
+                              已放行
+                            </Badge>
+                          ) : (
+                            <Badge tone="warning" icon={ShieldAlert}>
+                              未放行 :{fwMissing.join(', :')}
+                            </Badge>
+                          )}
+                        </div>
+                      </Td>
+                      <Td className="font-mono text-[12.5px] text-fg">{s.upstream}</Td>
+                      <Td>
+                        <div className="flex flex-wrap gap-1">
+                          {s.ssl && (
+                            <Badge tone="success" icon={Lock}>
+                              HTTPS
+                            </Badge>
+                          )}
+                          {s.webSocket && <Badge tone="brand">WS</Badge>}
+                          {s.forceHttps && <Badge tone="neutral">301→HTTPS</Badge>}
+                        </div>
+                      </Td>
+                      <Td>
+                        <StatusBadge active={s.enabled} activeText="已启用" inactiveText="已停用" />
+                      </Td>
+                      <Td align="right" className="whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1">
+                          {fwAllowed ? (
+                            <IconButton
+                              icon={ShieldCheck}
+                              size="sm"
+                              disabled
+                              className="!text-success !opacity-70"
+                              title={`所需端口 (TCP ${fwPorts.join(', ')}) 均已在防火墙放行`}
+                            />
+                          ) : (
+                            <IconButton
+                              icon={ShieldPlus}
+                              tone="brand"
+                              size="sm"
+                              disabled={allowingSiteId === s.id}
+                              title={`一键放行防火墙缺失端口 (TCP ${fwMissing.join(', ')})`}
+                              onClick={() => handleQuickAllowPort(s)}
+                            />
+                          )}
+                          <IconButton
+                            icon={Code2}
+                            size="sm"
+                            title="查看生成配置"
+                            onClick={() => handlePreview(s)}
+                          />
+                          <IconButton
+                            icon={Edit2}
+                            size="sm"
+                            title="编辑"
+                            onClick={() => openEdit(s)}
+                          />
+                          <IconButton
+                            icon={Trash2}
+                            tone="danger"
+                            size="sm"
+                            title="删除"
+                            onClick={() => handleDeleteSite(s)}
+                          />
+                        </div>
+                      </Td>
+                    </Tr>
+                  );
+                })}
               </TBody>
             </Table>
           )}
@@ -420,7 +933,10 @@ export const NginxPage: React.FC = () => {
         open={modalOpen}
         wide
         title={editingId ? '编辑反代站点' : '新建反代站点'}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          setDomainDropdownOpen(false);
+          setModalOpen(false);
+        }}
       >
         <form onSubmit={handleSaveSite} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -445,16 +961,181 @@ export const NginxPage: React.FC = () => {
               />
             </Field>
 
+            {/* Domain Input + Cert Domain Dropdown Selector */}
             <Field
               label="绑定域名（多个用逗号或空格分隔，留空表示按端口匹配任意域名）"
+              hint={
+                certDomainOptions.length > 0
+                  ? '可直接输入域名，或点击右侧下拉框选择已有证书域名并自动联动 HTTPS 证书（泛域名点选后可直接替换 * 为子域名前缀）。'
+                  : undefined
+              }
               className="md:col-span-2"
             >
-              <Input
-                mono
-                value={form.domainsText}
-                onChange={(e) => setForm({ ...form, domainsText: e.target.value })}
-                placeholder="app.example.com, www.example.com"
-              />
+              <div ref={domainComboRef} className="relative">
+                <div className="flex items-stretch gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      ref={domainInputRef}
+                      type="text"
+                      value={form.domainsText}
+                      onFocus={() => {
+                        if (certDomainOptions.length > 0 && !form.domainsText.trim()) {
+                          setShowAllCertDomains(false);
+                          setDomainDropdownOpen(true);
+                        }
+                      }}
+                      onBlur={() => setDomainDropdownOpen(false)}
+                      onChange={(e) => handleDomainsInputChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && domainDropdownOpen) {
+                          e.stopPropagation();
+                          e.nativeEvent.stopImmediatePropagation();
+                          setDomainDropdownOpen(false);
+                        }
+                      }}
+                      placeholder="app.example.com, www.example.com"
+                      className={cn(
+                        'w-full h-9 rounded-md bg-surface border border-line text-[13px] text-fg font-mono placeholder:text-fg-3 transition-[border-color,box-shadow] hover:border-line-strong focus:outline-none focus:border-brand focus:ring-3 focus:ring-brand/15 px-3',
+                        certDomainOptions.length > 0 && 'pr-8'
+                      )}
+                    />
+                    {certDomainOptions.length > 0 && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        title="展开/收起已有证书域名列表"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setShowAllCertDomains(true);
+                          setDomainDropdownOpen((open) => !open);
+                        }}
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 inline-flex items-center justify-center rounded text-fg-3 hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            'w-4 h-4 transition-transform duration-150',
+                            domainDropdownOpen && 'rotate-180'
+                          )}
+                        />
+                      </button>
+                    )}
+                  </div>
+
+                  {certDomainOptions.length > 0 && (
+                    <Button
+                      variant="secondary"
+                      icon={KeyRound}
+                      className="h-9 shrink-0"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (domainDropdownOpen && showAllCertDomains) {
+                          setDomainDropdownOpen(false);
+                        } else {
+                          setShowAllCertDomains(true);
+                          setDomainDropdownOpen(true);
+                        }
+                      }}
+                    >
+                      选择证书域名
+                      <ChevronDown
+                        className={cn(
+                          'w-3.5 h-3.5 text-fg-3 transition-transform duration-150',
+                          domainDropdownOpen && 'rotate-180'
+                        )}
+                      />
+                    </Button>
+                  )}
+                </div>
+
+                {/* Dropdown Panel */}
+                {domainDropdownOpen && certDomainOptions.length > 0 && (
+                  <div
+                    onMouseDown={(e) => e.preventDefault()}
+                    className="absolute left-0 right-0 mt-1.5 z-20 rounded-lg border border-line bg-surface shadow-xl overflow-hidden"
+                  >
+                    <div className="px-3 py-1.5 bg-surface-2/80 border-b border-line flex items-center justify-between text-[11px] text-fg-3">
+                      <span>已有 SSL 证书覆盖的域名（点击填入并自动关联证书）</span>
+                      <span>{certDomainOptions.length} 个域名</span>
+                    </div>
+                    <div className="max-h-56 overflow-y-auto divide-y divide-line/60">
+                      {/* Dynamic subdomain completions based on wildcard certs */}
+                      {wildcardCompletions.map((comp) => {
+                        const alreadyAdded = siteDomains.includes(comp.domain);
+                        return (
+                          <button
+                            key={`wc-${comp.domain}-${comp.certId}`}
+                            type="button"
+                            onClick={() => handlePickCertDomain(comp.domain, comp.certId, false)}
+                            className="w-full px-3 py-2 text-left hover:bg-brand-soft/60 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <Sparkles className="w-3.5 h-3.5 text-brand shrink-0" />
+                              <span className="font-mono text-[12.5px] font-medium text-fg truncate">
+                                {comp.domain}
+                              </span>
+                              <span className="text-[11px] text-fg-3 truncate">
+                                匹配泛域名 {comp.wildcardPattern} · {comp.certName}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <Badge tone="brand">补全子域名</Badge>
+                              {alreadyAdded && <Check className="w-3.5 h-3.5 text-success" />}
+                            </div>
+                          </button>
+                        );
+                      })}
+
+                      {/* Existing cert domain list */}
+                      {filteredCertDomainOptions.length === 0 && wildcardCompletions.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-xs text-fg-3">
+                          未找到包含「{currentToken}」的已有证书域名，可直接输入后在下方一键申请证书。
+                        </div>
+                      ) : (
+                        filteredCertDomainOptions.map((opt) => {
+                          const alreadyAdded = siteDomains.includes(opt.domain);
+                          return (
+                            <button
+                              key={`${opt.domain}-${opt.certId}`}
+                              type="button"
+                              onClick={() =>
+                                handlePickCertDomain(opt.domain, opt.certId, opt.isWildcard)
+                              }
+                              className="w-full px-3 py-2 text-left hover:bg-surface-2/80 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-[12.5px] text-fg truncate">
+                                    {opt.domain}
+                                  </span>
+                                  {opt.isWildcard && <Badge tone="brand">泛域名</Badge>}
+                                  {alreadyAdded && <Check className="w-3.5 h-3.5 text-success shrink-0" />}
+                                </div>
+                                <div className="text-[11px] text-fg-3 truncate mt-0.5">
+                                  证书：{opt.certName}
+                                  {opt.isWildcard ? '（点选后可直接输入子域名前缀替换 *）' : ''}
+                                </div>
+                              </div>
+                              <div className="shrink-0">
+                                <Badge
+                                  tone={
+                                    opt.expired
+                                      ? 'danger'
+                                      : opt.daysLeft <= 30
+                                        ? 'warning'
+                                        : 'success'
+                                  }
+                                >
+                                  {opt.expired ? '已过期' : `剩余 ${opt.daysLeft} 天`}
+                                </Badge>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             </Field>
 
             <Field label="反向代理目标地址 (Upstream)" required className="md:col-span-2">
@@ -468,46 +1149,210 @@ export const NginxPage: React.FC = () => {
             </Field>
           </div>
 
-          {/* HTTPS Section */}
+          {/* HTTPS / SSL Certificate Linkage Section */}
           <div className="p-4 rounded-lg bg-surface-2/50 border border-line space-y-3">
-            <Switch
-              checked={form.ssl}
-              onChange={(checked) =>
-                setForm({
-                  ...form,
-                  ssl: checked,
-                  listenPort:
-                    checked && form.listenPort === 80
-                      ? 443
-                      : !checked && form.listenPort === 443
-                        ? 80
-                        : form.listenPort,
-                })
-              }
-              label="启用 HTTPS (SSL/TLS)"
-            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Switch
+                checked={form.ssl}
+                onChange={handleToggleSsl}
+                label="启用 HTTPS (SSL/TLS)"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={Sparkles}
+                onClick={openQuickAcmeModal}
+              >
+                申请新证书 (ACME)
+              </Button>
+            </div>
+
+            {/* Auto-matched cert suggestion when HTTPS is currently off */}
+            {!form.ssl && bestMatchCert && !isCertExpired(bestMatchCert) && (
+              <Alert
+                tone="success"
+                title="已匹配到现有证书"
+                action={
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={Lock}
+                    onClick={() => handleOneClickEnableMatchedCert(bestMatchCert)}
+                  >
+                    一键启用 HTTPS
+                  </Button>
+                }
+              >
+                证书「{bestMatchCert.name}」（剩余 {certDaysLeft(bestMatchCert)} 天）覆盖当前全部域名。
+              </Alert>
+            )}
+
             {form.ssl && (
               <div className="space-y-3 pt-1">
                 <Field label="选择 SSL 证书" required>
                   <Select
                     required
                     value={form.certId}
-                    onChange={(e) => setForm({ ...form, certId: e.target.value })}
+                    onChange={(e) => {
+                      setForm({ ...form, certId: e.target.value });
+                    }}
                   >
-                    <option value="">-- 请先在「SSL 证书」页添加证书 --</option>
-                    {certs.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.domains.join(', ')})
-                      </option>
-                    ))}
+                    <option value="">
+                      {certs.length === 0
+                        ? '-- 暂无可用证书，请点击右上角「申请新证书」或在 SSL 证书页导入 --'
+                        : '-- 请选择 SSL 证书 --'}
+                    </option>
+                    {sortedCertOptions.map(({ cert: c, coverage, expired, daysLeft }) => {
+                      const tags: string[] = [];
+                      if (coverage.fullMatch && !expired) tags.push('推荐匹配');
+                      else if (coverage.partialMatch && !expired) tags.push('部分匹配');
+                      tags.push(expired ? '已过期' : `剩余 ${daysLeft} 天`);
+                      return (
+                        <option key={c.id} value={c.id}>
+                          [{tags.join(' · ')}] {c.name} ({c.domains.join(', ')})
+                        </option>
+                      );
+                    })}
                   </Select>
                 </Field>
+
+                {/* Certificate validity & domain coverage feedback */}
+                {!selectedCert && siteDomains.length > 0 && !bestMatchCert && (
+                  <Alert
+                    tone="info"
+                    title="未找到匹配证书"
+                    action={
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={Sparkles}
+                        onClick={openQuickAcmeModal}
+                      >
+                        立即申请
+                      </Button>
+                    }
+                  >
+                    已有证书未覆盖 <span className="font-mono text-fg">{siteDomains.join(', ')}</span>，可直接一键申请 Let&apos;s Encrypt 免费证书并自动绑定。
+                  </Alert>
+                )}
+
+                {selectedCert && selectedCertExpired && (
+                  <Alert tone="danger" title="所选证书已过期">
+                    证书「{selectedCert.name}」已于 {formatDate(selectedCert.notAfter)} 过期，启用后浏览器将提示安全警告，请先续期或更换证书。
+                  </Alert>
+                )}
+
+                {selectedCert && !selectedCertExpired && selectedCertExpiringSoon && (
+                  <Alert tone="warning" title="证书即将过期">
+                    证书「{selectedCert.name}」剩余 {selectedCertDays} 天（到期时间 {formatDate(selectedCert.notAfter)}），请注意续期。
+                  </Alert>
+                )}
+
+                {selectedCert && selectedCertCoverage && !selectedCertCoverage.fullMatch && (
+                  <Alert
+                    tone="warning"
+                    title="证书与绑定域名不完全匹配"
+                    action={
+                      bestMatchCert && bestMatchCert.id !== selectedCert.id ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setForm((prev) => ({ ...prev, certId: bestMatchCert.id }));
+                          }}
+                        >
+                          切换到「{bestMatchCert.name}」
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={Sparkles}
+                          onClick={openQuickAcmeModal}
+                        >
+                          申请匹配证书
+                        </Button>
+                      )
+                    }
+                  >
+                    未覆盖域名：
+                    <span className="font-mono text-fg">
+                      {selectedCertCoverage.unmatched.join(', ')}
+                    </span>
+                    （证书仅覆盖{' '}
+                    <span className="font-mono">{selectedCert.domains.join(', ')}</span>）。
+                  </Alert>
+                )}
+
+                {selectedCert &&
+                  !selectedCertExpired &&
+                  (!selectedCertCoverage || selectedCertCoverage.fullMatch) && (
+                    <div className="flex items-center gap-2 text-xs text-success-fg px-3 py-2 rounded-md bg-success-soft/70 border border-success/20">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
+                      <span>
+                        证书「{selectedCert.name}」有效（剩余 {selectedCertDays} 天）
+                        {siteDomains.length > 0 ? '，已覆盖全部绑定域名' : ''}。
+                      </span>
+                    </div>
+                  )}
 
                 <Switch
                   checked={form.forceHttps}
                   onChange={(v) => setForm({ ...form, forceHttps: v })}
                   label="同时监听 80 端口并强制 301 跳转 HTTPS"
                 />
+              </div>
+            )}
+          </div>
+
+          {/* Firewall Port Linkage Section */}
+          <div className="p-4 rounded-lg bg-surface-2/50 border border-line space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[13px] font-medium text-fg">
+                <Shield className="w-4 h-4 text-brand shrink-0" />
+                <span>Windows 防火墙端口联动</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {formRequiredPorts.map((p) => {
+                  const allowed = !formMissingPorts.includes(p);
+                  const isRedirect80 = p === 80 && form.ssl && form.forceHttps && Number(form.listenPort) !== 80;
+                  return (
+                    <Badge
+                      key={p}
+                      tone={allowed ? 'success' : 'warning'}
+                      icon={allowed ? ShieldCheck : ShieldAlert}
+                    >
+                      TCP {p}
+                      {isRedirect80 ? ' (301)' : ''} · {allowed ? '已放行' : '未放行'}
+                    </Badge>
+                  );
+                })}
+              </div>
+            </div>
+
+            {formRequiredPorts.length === 0 ? (
+              <p className="text-xs text-fg-3">请先填写 1-65535 范围内的有效监听端口。</p>
+            ) : formMissingPorts.length === 0 ? (
+              <div className="flex items-center gap-2 text-xs text-success-fg">
+                <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
+                <span>
+                  所需监听端口（TCP {formRequiredPorts.join(', ')}）均已在面板防火墙中放行，保存时无需重复创建规则。
+                </span>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Switch
+                  checked={isAdmin && form.autoAllowFirewall}
+                  disabled={!isAdmin}
+                  onChange={(v) => setForm({ ...form, autoAllowFirewall: v })}
+                  label={`保存站点时自动放行未开放的端口（TCP ${formMissingPorts.join(', ')}）`}
+                  description="将在 Windows 防火墙创建入站 TCP 放行规则；已放行的端口会自动跳过，不会重复创建。"
+                />
+                {!isAdmin && (
+                  <Alert tone="warning" title="需要管理员权限">
+                    当前面板未以管理员权限运行，无法自动修改 Windows 防火墙，请在管理员模式下运行后放行端口。
+                  </Alert>
+                )}
               </div>
             )}
           </div>
@@ -563,6 +1408,158 @@ export const NginxPage: React.FC = () => {
             </Button>
             <Button type="submit" variant="primary" loading={saving}>
               {saving ? '校验并保存...' : '保存并重载 Nginx'}
+            </Button>
+          </ModalFooter>
+        </form>
+      </Modal>
+
+      {/* Quick Inline ACME Certificate Modal */}
+      <Modal
+        open={quickAcmeOpen}
+        wide
+        title="申请 Let's Encrypt 免费证书 (ACME)"
+        description="申请成功后将自动返回并绑定到当前反代站点。"
+        onClose={closeQuickAcmeModal}
+      >
+        <form onSubmit={handleQuickIssueACME} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Field label="证书名称">
+              <Input
+                value={quickAcmeForm.name}
+                onChange={(e) => setQuickAcmeForm({ ...quickAcmeForm, name: e.target.value })}
+                placeholder="留空默认使用第一个域名"
+              />
+            </Field>
+
+            <Field label="联系邮箱" required>
+              <Input
+                type="email"
+                required
+                value={quickAcmeForm.email}
+                onChange={(e) => setQuickAcmeForm({ ...quickAcmeForm, email: e.target.value })}
+                placeholder="admin@example.com"
+              />
+            </Field>
+
+            <Field
+              label="申请域名（多个用逗号分隔，DNS 验证支持泛域名）"
+              required
+              className="md:col-span-2"
+            >
+              <Input
+                mono
+                required
+                value={quickAcmeForm.domainsText}
+                onChange={(e) =>
+                  setQuickAcmeForm({ ...quickAcmeForm, domainsText: e.target.value })
+                }
+                placeholder="app.example.com, *.example.com"
+              />
+            </Field>
+
+            <Field label="域名验证方式" className="md:col-span-2">
+              <Select
+                value={quickAcmeForm.challengeMode}
+                onChange={(e) =>
+                  setQuickAcmeForm({
+                    ...quickAcmeForm,
+                    challengeMode: e.target.value as 'dns' | 'http01',
+                    dnsAccountId:
+                      e.target.value === 'dns'
+                        ? quickAcmeForm.dnsAccountId || dnsAccounts[0]?.id || ''
+                        : quickAcmeForm.dnsAccountId,
+                  })
+                }
+              >
+                <option value="dns">
+                  DNS-01 — 使用已保存 DNS 账号（支持泛域名，无需 80 端口，推荐）
+                </option>
+                <option value="http01">
+                  HTTP-01 — 文件验证（需域名已解析到本机且公网 80 端口可达）
+                </option>
+              </Select>
+            </Field>
+
+            {quickAcmeForm.challengeMode === 'dns' && (
+              <div className="md:col-span-2">
+                {dnsAccounts.length === 0 ? (
+                  <Alert tone="warning" title="尚未配置 DNS 账号">
+                    请先前往「SSL 证书 → DNS 账号」添加 Cloudflare 或阿里云 DNS 账号，或将上方验证方式切换为 HTTP-01。
+                  </Alert>
+                ) : (
+                  <Field label="选择 DNS 账号" required>
+                    <Select
+                      required
+                      value={quickAcmeForm.dnsAccountId}
+                      onChange={(e) =>
+                        setQuickAcmeForm({ ...quickAcmeForm, dnsAccountId: e.target.value })
+                      }
+                    >
+                      {dnsAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name} ({providerLabel(acc.provider)})
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
+              </div>
+            )}
+
+            {quickAcmeForm.challengeMode === 'http01' && !port80Allowed && (
+              <div className="md:col-span-2">
+                <Alert
+                  tone="warning"
+                  title="防火墙尚未放行 80 端口"
+                  action={
+                    isAdmin ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={ShieldPlus}
+                        loading={allowingPort80}
+                        onClick={handleQuickAllowPort80ForAcme}
+                      >
+                        放行 80 端口
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  HTTP-01 验证要求公网能够访问本机 TCP 80 端口，否则签发会失败。
+                </Alert>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-lg border border-line p-3">
+              <Switch
+                checked={quickAcmeForm.autoRenew}
+                onChange={(v) => setQuickAcmeForm({ ...quickAcmeForm, autoRenew: v })}
+                label="到期前 30 天自动续期"
+              />
+            </div>
+            <div className="rounded-lg border border-line p-3">
+              <Switch
+                checked={quickAcmeForm.staging}
+                onChange={(v) => setQuickAcmeForm({ ...quickAcmeForm, staging: v })}
+                label="使用 Let's Encrypt 测试环境 (Staging)"
+              />
+            </div>
+          </div>
+
+          <ModalFooter>
+            <Button variant="secondary" onClick={closeQuickAcmeModal}>
+              返回站点配置
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              icon={Sparkles}
+              loading={issuingCert}
+              disabled={quickAcmeForm.challengeMode === 'dns' && dnsAccounts.length === 0}
+            >
+              {issuingCert ? '正在向 Let’s Encrypt 申请...' : '立即申请并关联'}
             </Button>
           </ModalFooter>
         </form>

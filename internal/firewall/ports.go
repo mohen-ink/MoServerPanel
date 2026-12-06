@@ -106,6 +106,32 @@ func (m *Manager) ListListeningPorts() ([]ListeningPort, error) {
 	return result, nil
 }
 
+func (m *Manager) HasPublicAllowRule(proto string, port int) bool {
+	if m == nil || m.store == nil || port < 1 || port > 65535 {
+		return false
+	}
+	return isPublicPortAllowedByManagedRules(m.store.ListFirewallRules(), proto, port)
+}
+
+func isPublicPortAllowedByManagedRules(rules []config.FirewallRule, proto string, port int) bool {
+	for _, r := range rules {
+		if !r.Enabled || !strings.EqualFold(r.Action, "Allow") {
+			continue
+		}
+		if !strings.EqualFold(r.Protocol, "Any") && !strings.EqualFold(r.Protocol, proto) {
+			continue
+		}
+		remote := strings.TrimSpace(r.RemoteAddress)
+		if remote != "" && !strings.EqualFold(remote, "Any") && remote != "*" {
+			continue
+		}
+		if portMatchesSpec(port, r.Port) {
+			return true
+		}
+	}
+	return false
+}
+
 func isPortAllowedByManagedRules(rules []config.FirewallRule, proto string, port int) bool {
 	for _, r := range rules {
 		if !r.Enabled || !strings.EqualFold(r.Action, "Allow") {

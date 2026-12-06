@@ -44,6 +44,14 @@ export interface NginxStatus {
   activeSite: number;
 }
 
+export interface SiteFirewallResult {
+  requiredPorts: number[];
+  allowedPorts: number[];
+  skippedPorts: number[];
+  missingPorts: number[];
+  error?: string;
+}
+
 export interface ProxySite {
   id: string;
   name: string;
@@ -60,6 +68,17 @@ export interface ProxySite {
   customConfig: string;
   createdAt: string;
   updatedAt: string;
+  firewallPorts?: number[];
+  firewallMissing?: number[];
+  firewallAllowed?: boolean;
+}
+
+export interface ProxySiteInput extends Partial<ProxySite> {
+  autoAllowFirewall?: boolean;
+}
+
+export interface ProxySiteMutationResult extends ProxySite {
+  firewall?: SiteFirewallResult;
 }
 
 export interface DNSAccount {
@@ -632,14 +651,15 @@ export const api = {
     }),
   nginxLogs: (type: 'access' | 'error', lines = 200) =>
     request<{ type: string; content: string }>(`/api/nginx/logs?type=${type}&lines=${lines}`),
-  listNginxSites: () => request<{ items: ProxySite[]; status: NginxStatus }>('/api/nginx/sites'),
-  createNginxSite: (payload: Partial<ProxySite>) =>
-    request<ProxySite>('/api/nginx/sites', {
+  listNginxSites: () =>
+    request<{ items: ProxySite[]; status: NginxStatus; isAdmin?: boolean }>('/api/nginx/sites'),
+  createNginxSite: (payload: ProxySiteInput) =>
+    request<ProxySiteMutationResult>('/api/nginx/sites', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateNginxSite: (id: string, payload: Partial<ProxySite>) =>
-    request<ProxySite>(`/api/nginx/sites/${id}`, {
+  updateNginxSite: (id: string, payload: ProxySiteInput) =>
+    request<ProxySiteMutationResult>(`/api/nginx/sites/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
@@ -647,6 +667,8 @@ export const api = {
     request<{ ok: boolean }>(`/api/nginx/sites/${id}`, { method: 'DELETE' }),
   previewNginxSite: (id: string) =>
     request<{ config: string }>(`/api/nginx/sites/${id}/preview`),
+  allowNginxSiteFirewall: (id: string) =>
+    request<SiteFirewallResult>(`/api/nginx/sites/${id}/allow-firewall`, { method: 'POST' }),
 
   // Certificates & DNS Accounts
   listCerts: () => request<{ items: Certificate[] }>('/api/certs'),
