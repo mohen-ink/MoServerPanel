@@ -73,12 +73,12 @@ const ACTION_META: Record<string, { label: string; tone: 'danger' | 'warning' | 
 };
 
 const DURATION_PRESETS = [
+  { label: '永久封禁', seconds: 0 },
   { label: '15 分钟', seconds: 900 },
   { label: '1 小时', seconds: 3600 },
   { label: '6 小时', seconds: 21600 },
   { label: '24 小时', seconds: 86400 },
   { label: '7 天', seconds: 604800 },
-  { label: '永久封禁', seconds: 0 },
 ];
 
 function formatDurationLabel(seconds: number): string {
@@ -115,7 +115,7 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
   const [banModalOpen, setBanModalOpen] = useState(false);
   const [banForm, setBanForm] = useState({
     target: '',
-    durationPreset: '3600',
+    durationPreset: '0',
     customMinutes: 60,
     blockScope: 'all' as 'all' | 'port',
     targetPort: 3389,
@@ -196,7 +196,7 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
   const openBanModal = (prefillIP = '', defaultReason = '') => {
     setBanForm({
       target: prefillIP,
-      durationPreset: '3600',
+      durationPreset: '0',
       customMinutes: 60,
       blockScope: 'all',
       targetPort: overview?.rdpPort || 3389,

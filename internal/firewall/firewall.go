@@ -383,10 +383,13 @@ func (m *Manager) applyWinRule(ctx context.Context, rule config.FirewallRule) er
 
 func (m *Manager) removeWinRule(ctx context.Context, winRuleName string) error {
 	script := fmt.Sprintf(
-		"$ErrorActionPreference = 'SilentlyContinue'\n"+
-			"Remove-NetFirewallRule -Name %s\n"+
-			"Remove-NetFirewallRule -Name %s\n"+
-			"Remove-NetFirewallRule -Name %s\n",
+		"$ErrorActionPreference = 'Stop'\n"+
+			"$targets = @(%s, %s, %s)\n"+
+			"$existing = @(Get-NetFirewallRule -Name $targets -ErrorAction SilentlyContinue)\n"+
+			"if ($existing.Count -gt 0) {\n"+
+			"    $existing | Remove-NetFirewallRule -ErrorAction Stop\n"+
+			"}\n"+
+			"exit 0\n",
 		psQuote(winRuleName),
 		psQuote(winRuleName+"-TCP"),
 		psQuote(winRuleName+"-UDP"),

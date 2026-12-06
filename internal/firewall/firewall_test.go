@@ -1,6 +1,16 @@
 package firewall
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
+
+func TestRemoveNonExistentWinRuleSucceeds(t *testing.T) {
+	mgr := NewManager(nil)
+	if err := mgr.removeWinRule(context.Background(), "MSP-nonexistent-unit-test-rule"); err != nil {
+		t.Fatalf("removeWinRule on non-existent rule should not fail, got: %v", err)
+	}
+}
 
 func TestFirewallValidation(t *testing.T) {
 	validPorts := []string{"80", "443", "8000-8010", "80,443,8080-8090"}

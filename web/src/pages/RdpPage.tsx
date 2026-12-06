@@ -217,21 +217,21 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
 
   const handleQuickBanIP = async (ip: string) => {
     const ok = await confirmDialog({
-      title: `立即封禁来源 IP ${ip}`,
-      description: `将通过入侵防护立即全端口封禁 ${ip}（默认封禁 24 小时并写入 Windows 防火墙），后续可在「入侵防护」页面调整或解封。`,
-      confirmText: '确认封禁 24 小时',
+      title: `立即永久封禁来源 IP ${ip}`,
+      description: `将通过入侵防护立即全端口永久封禁 ${ip} 并写入 Windows 防火墙，后续可在「入侵防护」页面随时解封。`,
+      confirmText: '确认永久封禁',
       danger: true,
     });
     if (!ok) return;
     try {
       await api.createBan({
         target: ip,
-        durationSeconds: 86400,
+        durationSeconds: 0,
         blockScope: 'all',
         reason: '从 RDP 登录审计记录手动封禁',
         firewallSync: true,
       });
-      showToast('success', `已封禁 ${ip}（24 小时）`);
+      showToast('success', `已永久封禁 ${ip}`);
     } catch (err: any) {
       showToast('error', err.message);
     }

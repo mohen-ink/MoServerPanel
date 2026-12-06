@@ -205,8 +205,8 @@ func TestFail2BanEngineLifecycleAndDedup(t *testing.T) {
 		Detail:    "密码错误",
 		Source:    "evtx:4625",
 	})
-	if banned, rem := mgr.IsBanned("rdp", attacker); !banned || rem <= 0 {
-		t.Fatalf("expected attacker %s to be banned on 5th attempt, banned=%v rem=%v", attacker, banned, rem)
+	if banned, rem := mgr.IsBanned("rdp", attacker); !banned || rem != 0 {
+		t.Fatalf("expected attacker %s to be permanently banned on 5th attempt, banned=%v rem=%v", attacker, banned, rem)
 	}
 	// Since default blockScope is "all", attacker is also blocked on panel and ssh
 	if banned, _ := mgr.IsBanned("panel", attacker); !banned {
