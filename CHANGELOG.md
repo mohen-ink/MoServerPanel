@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-06
+
+### Added
+- **远程桌面本地账户锁定检测、一键解锁与锁定策略管理**：在「远程运维 → 远程桌面」页面接入 Windows 原生 `netapi32.dll`（`NetUserEnum` / `NetUserSetInfo` / `NetUserModalsGet` / `NetUserModalsSet`）：
+  - 实时检测所有本地 Windows 账户的锁定状态（`UF_LOCKOUT`）与连续错误密码计数（`badPwCount`），发现被锁定账户时顶部自动告警并支持一键解锁单个或全部锁定账户。
+  - 新增「Windows 账户锁定策略」管理卡片，支持一键关闭系统级账户锁定（等价于 `net accounts /lockoutthreshold:0`，彻底避免分布式肉鸡爆破将管理员账户锁死），或自定义锁定阈值、锁定时长与复位观察窗口。
+- **WebUI 一键开启 Windows 防火墙（含防锁死护栏）**：在「网络与安全 → 入侵防护」页面的防火墙未开启告警横幅中新增「一键开启防火墙」按钮与引导弹窗，支持展示域 / 专用 / 公用三个配置集状态，可选开启当前活动配置集或全部配置集；开启前默认自动检测并放行当前面板端口、RDP 端口及运行中的内置 SSH 端口（任一放行失败立即中止以防锁死），开启后通过 COM 接口立即同步全部 Fail2Ban 封禁规则。
+
 ## [0.1.6] - 2026-12-06
 
 ### Changed
@@ -73,7 +81,8 @@
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.3...v0.1.4
