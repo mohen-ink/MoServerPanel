@@ -2,9 +2,17 @@ package nginx
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -220,7 +228,8 @@ func TestSiteRequiredPorts(t *testing.T) {
 		{"http custom", config.ProxySite{ListenPort: 8080}, []int{8080}},
 		{"https only", config.ProxySite{ListenPort: 443, SSL: true}, []int{443}},
 		{"https force redirect", config.ProxySite{ListenPort: 443, SSL: true, ForceHTTPS: true}, []int{443, 80}},
-		{"https custom port force redirect", config.ProxySite{ListenPort: 8443, SSL: true, ForceHTTPS: true}, []int{8443, 80}},
+		{"https default port force redirect", config.ProxySite{ListenPort: 0, SSL: true, ForceHTTPS: true}, []int{443, 80}},
+		{"https custom port same-port redirect", config.ProxySite{ListenPort: 8444, SSL: true, ForceHTTPS: true}, []int{8444}},
 		{"https on 80 dedup", config.ProxySite{ListenPort: 80, SSL: true, ForceHTTPS: true}, []int{80}},
 	}
 	for _, tc := range cases {
@@ -264,12 +273,12 @@ func TestSiteFirewallLinkageAndDedup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create disabled HTTPS + ForceHTTPS site so nginx -t doesn't require real PEM while testing firewall linkage
+	// Create disabled standard 443 HTTPS + ForceHTTPS site so nginx -t doesn't require real PEM while testing port 80 linkage & dedup
 	site, fwRes, err := mgr.CreateSiteWithResult(context.Background(), SiteInput{
 		Name:              "SSL App",
 		Enabled:           false,
 		Domains:           []string{"app.example.com"},
-		ListenPort:        8443,
+		ListenPort:        443,
 		Upstream:          "http://127.0.0.1:3000",
 		SSL:               true,
 		CertID:            "cert-1",
@@ -282,11 +291,11 @@ func TestSiteFirewallLinkageAndDedup(t *testing.T) {
 	if fwRes == nil {
 		t.Fatal("expected non-nil SiteFirewallResult")
 	}
-	if !reflect.DeepEqual(fwRes.RequiredPorts, []int{8443, 80}) {
-		t.Fatalf("RequiredPorts = %v, want [8443 80]", fwRes.RequiredPorts)
+	if !reflect.DeepEqual(fwRes.RequiredPorts, []int{443, 80}) {
+		t.Fatalf("RequiredPorts = %v, want [443 80]", fwRes.RequiredPorts)
 	}
-	if !reflect.DeepEqual(fwRes.AllowedPorts, []int{8443}) {
-		t.Fatalf("AllowedPorts = %v, want [8443]", fwRes.AllowedPorts)
+	if !reflect.DeepEqual(fwRes.AllowedPorts, []int{443}) {
+		t.Fatalf("AllowedPorts = %v, want [443]", fwRes.AllowedPorts)
 	}
 	if !reflect.DeepEqual(fwRes.SkippedPorts, []int{80}) {
 		t.Fatalf("SkippedPorts = %v, want [80]", fwRes.SkippedPorts)
@@ -301,7 +310,7 @@ func TestSiteFirewallLinkageAndDedup(t *testing.T) {
 		t.Fatalf("unexpected ListSitesWithFirewall: %+v", items)
 	}
 
-	// Update to a new port where firewall fails -> site still updates, firewall error reported cleanly
+	// Update to a non-443 HTTPS port where firewall fails -> site only needs 9443 (no port 80) and firewall error reported cleanly
 	fw.failForPort[9443] = errors.New("需要管理员权限")
 	_, fwRes2, err := mgr.UpdateSiteWithResult(context.Background(), site.ID, SiteInput{
 		Name:              "SSL App",
@@ -317,22 +326,156 @@ func TestSiteFirewallLinkageAndDedup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateSiteWithResult should not fail when only firewall fails: %v", err)
 	}
-	if fwRes2 == nil || !reflect.DeepEqual(fwRes2.MissingPorts, []int{9443}) || !strings.Contains(fwRes2.Error, "管理员权限") {
+	if fwRes2 == nil || !reflect.DeepEqual(fwRes2.RequiredPorts, []int{9443}) || !reflect.DeepEqual(fwRes2.MissingPorts, []int{9443}) || !strings.Contains(fwRes2.Error, "管理员权限") {
 		t.Fatalf("unexpected firewall result on failure: %+v", fwRes2)
 	}
 
 	items2 := mgr.ListSitesWithFirewall()
-	if items2[0].FirewallAllowed || !reflect.DeepEqual(items2[0].FirewallMissing, []int{9443}) {
+	if items2[0].FirewallAllowed || !reflect.DeepEqual(items2[0].FirewallPorts, []int{9443}) || !reflect.DeepEqual(items2[0].FirewallMissing, []int{9443}) {
 		t.Fatalf("expected missing port 9443 in site list, got: %+v", items2[0])
 	}
 
-	// Clear error and run AllowSiteFirewall -> allows 9443 and skips 80
+	// Clear error and run AllowSiteFirewall -> allows only 9443 (port 80 not required)
 	delete(fw.failForPort, 9443)
 	res3, err := mgr.AllowSiteFirewall(context.Background(), site.ID)
 	if err != nil {
 		t.Fatalf("AllowSiteFirewall failed: %v", err)
 	}
-	if !reflect.DeepEqual(res3.AllowedPorts, []int{9443}) || !reflect.DeepEqual(res3.SkippedPorts, []int{80}) {
+	if !reflect.DeepEqual(res3.AllowedPorts, []int{9443}) || len(res3.SkippedPorts) != 0 {
 		t.Fatalf("unexpected AllowSiteFirewall result: %+v", res3)
+	}
+}
+
+func writeSelfSignedCert(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(dir, "fullchain.pem")
+	keyPath := filepath.Join(dir, "privkey.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+func TestEmbeddedNginxSamePortHTTPToHTTPSRedirect(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "proxied:%s?%s", r.URL.Path, r.URL.RawQuery)
+	}))
+	defer backend.Close()
+
+	store, err := config.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath := writeSelfSignedCert(t, t.TempDir())
+	if err := store.SaveCerts(func(_ []config.Certificate) ([]config.Certificate, error) {
+		return []config.Certificate{{
+			ID:       "self-cert",
+			Name:     "localhost",
+			Domains:  []string{"localhost", "127.0.0.1"},
+			CertPath: certPath,
+			KeyPath:  keyPath,
+		}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(store)
+	if err := mgr.EnsureReady(); err != nil {
+		t.Fatalf("EnsureReady failed: %v", err)
+	}
+
+	proxyPort := getFreePort(t)
+	if _, err := mgr.CreateSite(SiteInput{
+		Name:          "HTTPS Same Port Redirect",
+		Enabled:       true,
+		Domains:       []string{"127.0.0.1", "localhost"},
+		ListenPort:    proxyPort,
+		Upstream:      backend.URL,
+		SSL:           true,
+		CertID:        "self-cert",
+		ForceHTTPS:    true,
+		WebSocket:     true,
+		RealIPHeaders: true,
+	}); err != nil {
+		t.Fatalf("CreateSite failed: %v", err)
+	}
+
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Nginx Start failed: %v", err)
+	}
+	defer func() {
+		_ = mgr.Stop()
+	}()
+
+	// 1. Plain HTTP to the HTTPS port should 301-redirect to https:// on the same port
+	noRedirectClient := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	httpURL := fmt.Sprintf("http://127.0.0.1:%d/panel/login?next=1", proxyPort)
+	var resp *http.Response
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		resp, err = noRedirectClient.Get(httpURL)
+		if err == nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("plain HTTP GET to HTTPS port failed: %v", err)
+	}
+	resp.Body.Close()
+
+	wantLocation := fmt.Sprintf("https://127.0.0.1:%d/panel/login?next=1", proxyPort)
+	if resp.StatusCode != http.StatusMovedPermanently {
+		t.Fatalf("expected 301 redirect for plain HTTP on HTTPS port, got %d (Location=%q)", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if got := resp.Header.Get("Location"); got != wantLocation {
+		t.Fatalf("Location = %q, want %q", got, wantLocation)
+	}
+
+	// 2. Following to HTTPS on the same port should reach the proxied backend
+	tlsClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	resp2, err := tlsClient.Get(wantLocation)
+	if err != nil {
+		t.Fatalf("HTTPS GET failed: %v", err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK || string(body2) != "proxied:/panel/login?next=1" {
+		t.Fatalf("unexpected HTTPS proxied response: status=%d body=%q", resp2.StatusCode, string(body2))
 	}
 }

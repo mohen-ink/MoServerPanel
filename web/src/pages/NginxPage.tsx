@@ -284,7 +284,7 @@ export const NginxPage: React.FC = () => {
     if (Number.isInteger(p) && p >= 1 && p <= 65535) {
       ports.push(p);
     }
-    if (form.ssl && form.forceHttps && p !== 80) {
+    if (form.ssl && form.forceHttps && p === 443) {
       ports.push(80);
     }
     return ports;
@@ -835,7 +835,7 @@ export const NginxPage: React.FC = () => {
                   const fwPorts =
                     s.firewallPorts && s.firewallPorts.length > 0
                       ? s.firewallPorts
-                      : s.ssl && s.forceHttps && s.listenPort !== 80
+                      : s.ssl && s.forceHttps && s.listenPort === 443
                         ? [s.listenPort, 80]
                         : [s.listenPort];
                   const fwMissing = s.firewallMissing || [];
@@ -850,7 +850,7 @@ export const NginxPage: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-1.5 mt-1">
                           <span className="text-xs text-fg-2 font-mono">
                             :{s.listenPort}
-                            {s.ssl && s.forceHttps && s.listenPort !== 80 ? ' + :80' : ''}
+                            {s.ssl && s.forceHttps && s.listenPort === 443 ? ' + :80' : ''}
                           </span>
                           {fwAllowed ? (
                             <Badge tone="success" icon={ShieldCheck}>
@@ -872,7 +872,11 @@ export const NginxPage: React.FC = () => {
                             </Badge>
                           )}
                           {s.webSocket && <Badge tone="brand">WS</Badge>}
-                          {s.forceHttps && <Badge tone="neutral">301→HTTPS</Badge>}
+                          {s.ssl && s.forceHttps && (
+                            <Badge tone="neutral">
+                              {s.listenPort === 443 ? '301→HTTPS' : '同端口 301→HTTPS'}
+                            </Badge>
+                          )}
                         </div>
                       </Td>
                       <Td>
@@ -1299,7 +1303,16 @@ export const NginxPage: React.FC = () => {
                 <Switch
                   checked={form.forceHttps}
                   onChange={(v) => setForm({ ...form, forceHttps: v })}
-                  label="同时监听 80 端口并强制 301 跳转 HTTPS"
+                  label={
+                    Number(form.listenPort) === 443
+                      ? '同时监听 80 端口并强制 301 跳转 HTTPS'
+                      : '同端口强制 301 跳转 HTTPS（无需 80 端口）'
+                  }
+                  description={
+                    Number(form.listenPort) === 443
+                      ? '额外监听 TCP 80 端口，将 http:// 域名请求 301 跳转到 https://，同时处理同端口明文 HTTP 访问。'
+                      : `通过 Nginx error_page 497 将 http://域名:${Number(form.listenPort) || 443} 自动 301 跳转到 https://，不额外监听或放行 80 端口。`
+                  }
                 />
               </div>
             )}
@@ -1315,7 +1328,7 @@ export const NginxPage: React.FC = () => {
               <div className="flex flex-wrap items-center gap-1.5">
                 {formRequiredPorts.map((p) => {
                   const allowed = !formMissingPorts.includes(p);
-                  const isRedirect80 = p === 80 && form.ssl && form.forceHttps && Number(form.listenPort) !== 80;
+                  const isRedirect80 = p === 80 && form.ssl && form.forceHttps && Number(form.listenPort) === 443;
                   return (
                     <Badge
                       key={p}

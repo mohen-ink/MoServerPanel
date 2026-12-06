@@ -38,6 +38,7 @@ func TestRenderSiteConfig(t *testing.T) {
 		"listen 80;",
 		"return 301 https://$host$request_uri;",
 		"listen 443 ssl;",
+		"error_page 497 =301 https://$host$request_uri;",
 		"server_name app.example.com www.example.com;",
 		`ssl_certificate     "C:/panel/data/certs/cert1/fullchain.pem";`,
 		`ssl_certificate_key "C:/panel/data/certs/cert1/privkey.pem";`,
@@ -51,5 +52,62 @@ func TestRenderSiteConfig(t *testing.T) {
 		if !strings.Contains(out, exp) {
 			t.Errorf("rendered config missing %q\n---CONFIG---\n%s", exp, out)
 		}
+	}
+}
+
+func TestRenderSiteConfigCustomPortSamePortRedirect(t *testing.T) {
+	cert := &config.Certificate{
+		ID:       "cert1",
+		CertPath: `C:\panel\data\certs\cert1\fullchain.pem`,
+		KeyPath:  `C:\panel\data\certs\cert1\privkey.pem`,
+	}
+
+	site := config.ProxySite{
+		ID:         "site8444",
+		Name:       "MoPanel",
+		Enabled:    true,
+		Domains:    []string{"panel.example.com"},
+		ListenPort: 8444,
+		Upstream:   "http://127.0.0.1:8900",
+		SSL:        true,
+		CertID:     "cert1",
+		ForceHTTPS: true,
+	}
+
+	out, err := RenderSiteConfig(site, cert, `C:\panel\data\acme-webroot`)
+	if err != nil {
+		t.Fatalf("RenderSiteConfig failed: %v", err)
+	}
+	if strings.Contains(out, "listen 80;") {
+		t.Errorf("non-443 HTTPS site should not listen on port 80:\n%s", out)
+	}
+	for _, exp := range []string{
+		"listen 8444 ssl;",
+		"error_page 497 =301 https://$host:8444$request_uri;",
+	} {
+		if !strings.Contains(out, exp) {
+			t.Errorf("rendered config missing %q\n---CONFIG---\n%s", exp, out)
+		}
+	}
+
+	// Disabling ForceHTTPS should omit error_page 497 as well
+	site.ForceHTTPS = false
+	outNoForce, err := RenderSiteConfig(site, cert, `C:\panel\data\acme-webroot`)
+	if err != nil {
+		t.Fatalf("RenderSiteConfig (ForceHTTPS=false) failed: %v", err)
+	}
+	if strings.Contains(outNoForce, "error_page 497") || strings.Contains(outNoForce, "listen 80;") {
+		t.Errorf("expected no redirect directives when ForceHTTPS=false:\n%s", outNoForce)
+	}
+
+	// Custom error_page 497 directive should not be duplicated
+	site.ForceHTTPS = true
+	site.CustomConfig = "error_page 497 =308 https://$host:$server_port$request_uri;"
+	outCustom, err := RenderSiteConfig(site, cert, `C:\panel\data\acme-webroot`)
+	if err != nil {
+		t.Fatalf("RenderSiteConfig (custom 497) failed: %v", err)
+	}
+	if strings.Count(outCustom, "error_page 497") != 1 || !strings.Contains(outCustom, "=308") {
+		t.Errorf("expected custom error_page 497 to be preserved without duplication:\n%s", outCustom)
 	}
 }

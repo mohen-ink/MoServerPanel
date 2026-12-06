@@ -83,17 +83,28 @@ func (m *Manager) SetFirewallManager(fw FirewallPortManager) {
 	m.fwMgr = fw
 }
 
-func SiteRequiredPorts(site config.ProxySite) []int {
-	listenPort := site.ListenPort
-	if listenPort <= 0 {
-		if site.SSL {
-			listenPort = 443
-		} else {
-			listenPort = 80
-		}
+func effectiveListenPort(site config.ProxySite) int {
+	if site.ListenPort > 0 {
+		return site.ListenPort
 	}
+	if site.SSL {
+		return 443
+	}
+	return 80
+}
+
+// siteUsesPort80Redirect reports whether the site generates a dedicated
+// plain-HTTP port 80 redirect server block (only for standard 443 HTTPS sites).
+// Non-443 HTTPS sites use same-port Nginx error_page 497 redirection instead,
+// avoiding unnecessary port 80 binding and firewall rules.
+func siteUsesPort80Redirect(site config.ProxySite) bool {
+	return site.SSL && site.ForceHTTPS && effectiveListenPort(site) == 443
+}
+
+func SiteRequiredPorts(site config.ProxySite) []int {
+	listenPort := effectiveListenPort(site)
 	ports := []int{listenPort}
-	if site.SSL && site.ForceHTTPS && listenPort != 80 {
+	if siteUsesPort80Redirect(site) {
 		ports = append(ports, 80)
 	}
 	return ports
@@ -539,7 +550,7 @@ func (m *Manager) EnsureSiteFirewall(ctx context.Context, site config.ProxySite)
 	for _, port := range required {
 		ruleName := fmt.Sprintf("Nginx-%s-%d", site.Name, port)
 		remark := fmt.Sprintf("为 Nginx 站点「%s」放行监听端口 %d", site.Name, port)
-		if port == 80 && site.SSL && site.ForceHTTPS && site.ListenPort != 80 {
+		if port == 80 && siteUsesPort80Redirect(site) {
 			ruleName = fmt.Sprintf("Nginx-%s-80-HTTP", site.Name)
 			remark = fmt.Sprintf("为 Nginx 站点「%s」放行 80 端口（HTTP 跳转 HTTPS）", site.Name)
 		}
@@ -795,10 +806,10 @@ func (m *Manager) WithACMEHTTP01Server(domains []string, fn func() error) error 
 		return err
 	}
 
-	// Check if any enabled site already listens on port 80 for these domains
+	// Check if any enabled site already listens on plain HTTP port 80 for these domains
 	needsTemp := true
 	for _, s := range m.store.ListProxies() {
-		if s.Enabled && (s.ListenPort == 80 || (s.SSL && s.ForceHTTPS)) {
+		if s.Enabled && ((!s.SSL && effectiveListenPort(s) == 80) || siteUsesPort80Redirect(s)) {
 			if coversAllDomains(s.Domains, domains) {
 				needsTemp = false
 				break

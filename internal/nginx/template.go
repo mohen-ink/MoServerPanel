@@ -50,7 +50,7 @@ http {
 `
 
 const siteConfTemplate = `# Site: {{ .Site.Name }} (ID: {{ .Site.ID }})
-{{- if and .Site.SSL .Site.ForceHTTPS }}
+{{- if .Port80Redirect }}
 server {
     listen 80;
     server_name {{ .ServerName }};
@@ -61,7 +61,7 @@ server {
     }
 
     location / {
-        return 301 https://$host{{ if ne .ListenPort 443 }}:{{ .ListenPort }}{{ end }}$request_uri;
+        return 301 https://$host$request_uri;
     }
 }
 {{- end }}
@@ -78,11 +78,14 @@ server {
     ssl_prefer_server_ciphers on;
     ssl_session_cache   shared:SSL:10m;
     ssl_session_timeout 10m;
+{{- if .SamePortRedirect }}
+    error_page 497 =301 https://$host{{ if ne .ListenPort 443 }}:{{ .ListenPort }}{{ end }}$request_uri;
+{{- end }}
 {{- end }}
 
     client_max_body_size {{ .MaxBodySize }};
 
-{{- if eq .ListenPort 80 }}
+{{- if and (not .Site.SSL) (eq .ListenPort 80) }}
     location ^~ /.well-known/acme-challenge/ {
         root "{{ .ACMEWebroot }}";
         default_type "text/plain";
@@ -135,14 +138,16 @@ var (
 )
 
 type siteTemplateData struct {
-	Site         config.ProxySite
-	ServerName   string
-	ListenPort   int
-	CertPath     string
-	KeyPath      string
-	MaxBodySize  string
-	ACMEWebroot  string
-	CustomConfig string
+	Site             config.ProxySite
+	ServerName       string
+	ListenPort       int
+	Port80Redirect   bool
+	SamePortRedirect bool
+	CertPath         string
+	KeyPath          string
+	MaxBodySize      string
+	ACMEWebroot      string
+	CustomConfig     string
 }
 
 func RenderMasterConfig() string {
@@ -164,27 +169,25 @@ func RenderSiteConfig(site config.ProxySite, cert *config.Certificate, acmeWebro
 		}
 	}
 
-	listenPort := site.ListenPort
-	if listenPort <= 0 {
-		if site.SSL {
-			listenPort = 443
-		} else {
-			listenPort = 80
-		}
-	}
+	listenPort := effectiveListenPort(site)
 
 	maxBody := strings.TrimSpace(site.ClientMaxBodySize)
 	if maxBody == "" {
 		maxBody = "50m"
 	}
 
+	port80Redirect := siteUsesPort80Redirect(site)
+	samePortRedirect := site.SSL && site.ForceHTTPS && !hasCustomErrorPage497(site.CustomConfig)
+
 	data := siteTemplateData{
-		Site:         site,
-		ServerName:   serverName,
-		ListenPort:   listenPort,
-		MaxBodySize:  maxBody,
-		ACMEWebroot:  filepath.ToSlash(acmeWebroot),
-		CustomConfig: indentLines(strings.TrimSpace(site.CustomConfig), "    "),
+		Site:             site,
+		ServerName:       serverName,
+		ListenPort:       listenPort,
+		Port80Redirect:   port80Redirect,
+		SamePortRedirect: samePortRedirect,
+		MaxBodySize:      maxBody,
+		ACMEWebroot:      filepath.ToSlash(acmeWebroot),
+		CustomConfig:     indentLines(strings.TrimSpace(site.CustomConfig), "    "),
 	}
 
 	if site.SSL {
@@ -223,4 +226,25 @@ func indentLines(s, prefix string) string {
 		lines[i] = prefix + line
 	}
 	return strings.Join(lines, "\n")
+}
+
+func hasCustomErrorPage497(custom string) bool {
+	for _, raw := range strings.Split(strings.ReplaceAll(custom, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if idx := strings.Index(line, "#"); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		fields := strings.Fields(strings.ToLower(line))
+		if len(fields) >= 2 && fields[0] == "error_page" {
+			for _, f := range fields[1:] {
+				if f == "497" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
