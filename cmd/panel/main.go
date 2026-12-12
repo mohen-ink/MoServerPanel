@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -131,7 +130,7 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 		autoStartNginx(runCtx, store, nginxMgr)
 	}
 
-	if cfg.SSH.AutoStart && cfg.SSH.PasswordHash != "" {
+	if shouldAutoStartEmbeddedSSH() && cfg.SSH.AutoStart && cfg.SSH.PasswordHash != "" {
 		if err := sshMgr.Start(); err != nil {
 			log.Printf("[ssh] auto-start failed: %v", err)
 		} else {
@@ -229,12 +228,12 @@ func handleServiceCmd(args []string) {
 	case "install":
 		err = service.Install(*port, resolveDataDir(*dataDir))
 		if err == nil {
-			fmt.Println("MoServerPanel Windows 服务安装并启动成功！")
+			fmt.Println("MoServerPanel 服务安装并启动成功！")
 		}
 	case "uninstall":
 		err = service.Uninstall()
 		if err == nil {
-			fmt.Println("MoServerPanel Windows 服务已卸载。")
+			fmt.Println("MoServerPanel 服务已卸载。")
 		}
 	case "start":
 		err = service.Start()
@@ -414,7 +413,7 @@ func handleUpdateCmd(args []string) {
 
 	fmt.Printf("已成功更新至 v%s（SHA256 校验通过）！\n", rel.LatestVersion)
 	if st, stErr := service.Status(); stErr == nil && st == "running" {
-		fmt.Println("检测到 MoServerPanel Windows 服务正在运行，正在重启服务...")
+		fmt.Println("检测到 MoServerPanel 服务正在运行，正在重启服务...")
 		_ = service.Stop()
 		if err := service.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "重启服务失败，请手动执行 mo-server-panel.exe service start: %v\n", err)
@@ -433,14 +432,11 @@ func resolveDataDir(flagVal string) string {
 	if env := os.Getenv("MSP_DATA_DIR"); env != "" {
 		return env
 	}
-	if programData := os.Getenv("ProgramData"); programData != "" {
-		return filepath.Join(programData, "MoServerPanel")
-	}
-	return `C:\ProgramData\MoServerPanel`
+	return defaultDataDir()
 }
 
 func printUsage() {
-	fmt.Printf(`MoServerPanel v%s - 轻量级 Windows 服务器管理面板
+	fmt.Printf(`MoServerPanel v%s - 轻量级跨平台服务器管理面板
 
 用法:
   mo-server-panel.exe [--port 8900] [--addr 0.0.0.0] [--data-dir C:\ProgramData\MoServerPanel]

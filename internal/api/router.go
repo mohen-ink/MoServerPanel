@@ -24,18 +24,18 @@ import (
 )
 
 type Server struct {
-	version   string
-	store     *config.Store
-	authMgr   *auth.Manager
-	sys       *sysinfo.Collector
-	fwMgr     *firewall.Manager
-	nginxMgr  *nginx.Manager
-	acmeMgr   *acme.Manager
-	sshMgr    *sshserver.Manager
-	secMgr    *security.Manager
-	rdpMgr    *rdp.Manager
-	updater   *updater.Manager
-	mux       *http.ServeMux
+	version  string
+	store    *config.Store
+	authMgr  *auth.Manager
+	sys      *sysinfo.Collector
+	fwMgr    *firewall.Manager
+	nginxMgr *nginx.Manager
+	acmeMgr  *acme.Manager
+	sshMgr   *sshserver.Manager
+	secMgr   *security.Manager
+	rdpMgr   *rdp.Manager
+	updater  *updater.Manager
+	mux      *http.ServeMux
 }
 
 func NewServer(
@@ -74,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /api/system/capabilities", s.handleCapabilities)
 	// Auth (public)
 	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	s.mux.HandleFunc("POST /api/auth/setup", s.handleAuthSetup)
@@ -82,32 +83,38 @@ func (s *Server) registerRoutes() {
 
 	// Auth & Security (protected)
 	s.mux.Handle("POST /api/auth/change-password", s.requireAuth(http.HandlerFunc(s.handleChangePassword)))
-	s.mux.Handle("GET /api/security/overview", s.requireAuth(http.HandlerFunc(s.handleSecurityOverview)))
-	s.mux.Handle("PUT /api/security/policy", s.requireAuth(http.HandlerFunc(s.handleSecurityUpdatePolicy)))
-	s.mux.Handle("POST /api/security/audit/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableAudit)))
-	s.mux.Handle("POST /api/security/firewall/sync", s.requireAuth(http.HandlerFunc(s.handleSecuritySyncFirewall)))
-	s.mux.Handle("POST /api/security/firewall/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableFirewall)))
-	s.mux.Handle("GET /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleListBans)))
-	s.mux.Handle("POST /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleCreateBan)))
-	s.mux.Handle("POST /api/security/bans/{id}/permanent", s.requireAuth(http.HandlerFunc(s.handleMakeBanPermanent)))
-	s.mux.Handle("DELETE /api/security/bans/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteBanByID)))
-	s.mux.Handle("DELETE /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleUnban)))
-	s.mux.Handle("GET /api/security/whitelist", s.requireAuth(http.HandlerFunc(s.handleListWhitelist)))
-	s.mux.Handle("POST /api/security/whitelist", s.requireAuth(http.HandlerFunc(s.handleAddWhitelist)))
-	s.mux.Handle("DELETE /api/security/whitelist/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteWhitelist)))
-	s.mux.Handle("GET /api/security/events", s.requireAuth(http.HandlerFunc(s.handleListSecurityEvents)))
-	s.mux.Handle("DELETE /api/security/events", s.requireAuth(http.HandlerFunc(s.handleClearSecurityEvents)))
+	if platformFeatures().SecurityAudit {
+		s.mux.Handle("GET /api/security/overview", s.requireAuth(http.HandlerFunc(s.handleSecurityOverview)))
+		s.mux.Handle("PUT /api/security/policy", s.requireAuth(http.HandlerFunc(s.handleSecurityUpdatePolicy)))
+		if platformFeatures().Firewall {
+			s.mux.Handle("POST /api/security/audit/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableAudit)))
+			s.mux.Handle("POST /api/security/firewall/sync", s.requireAuth(http.HandlerFunc(s.handleSecuritySyncFirewall)))
+			s.mux.Handle("POST /api/security/firewall/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableFirewall)))
+		}
+		s.mux.Handle("GET /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleListBans)))
+		s.mux.Handle("POST /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleCreateBan)))
+		s.mux.Handle("POST /api/security/bans/{id}/permanent", s.requireAuth(http.HandlerFunc(s.handleMakeBanPermanent)))
+		s.mux.Handle("DELETE /api/security/bans/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteBanByID)))
+		s.mux.Handle("DELETE /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleUnban)))
+		s.mux.Handle("GET /api/security/whitelist", s.requireAuth(http.HandlerFunc(s.handleListWhitelist)))
+		s.mux.Handle("POST /api/security/whitelist", s.requireAuth(http.HandlerFunc(s.handleAddWhitelist)))
+		s.mux.Handle("DELETE /api/security/whitelist/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteWhitelist)))
+		s.mux.Handle("GET /api/security/events", s.requireAuth(http.HandlerFunc(s.handleListSecurityEvents)))
+		s.mux.Handle("DELETE /api/security/events", s.requireAuth(http.HandlerFunc(s.handleClearSecurityEvents)))
+	}
 
 	// RDP Remote Desktop
-	s.mux.Handle("GET /api/rdp/status", s.requireAuth(http.HandlerFunc(s.handleRDPStatus)))
-	s.mux.Handle("PUT /api/rdp/port", s.requireAuth(http.HandlerFunc(s.handleRDPChangePort)))
-	s.mux.Handle("POST /api/rdp/restart", s.requireAuth(http.HandlerFunc(s.handleRDPRestart)))
-	s.mux.Handle("POST /api/rdp/sessions/{id}/disconnect", s.requireAuth(http.HandlerFunc(s.handleRDPDisconnectSession)))
-	s.mux.Handle("POST /api/rdp/sessions/{id}/logoff", s.requireAuth(http.HandlerFunc(s.handleRDPLogoffSession)))
-	s.mux.Handle("GET /api/rdp/history", s.requireAuth(http.HandlerFunc(s.handleRDPHistory)))
-	s.mux.Handle("GET /api/rdp/accounts", s.requireAuth(http.HandlerFunc(s.handleRDPAccounts)))
-	s.mux.Handle("PUT /api/rdp/accounts/lockout-policy", s.requireAuth(http.HandlerFunc(s.handleRDPUpdateLockoutPolicy)))
-	s.mux.Handle("POST /api/rdp/accounts/unlock", s.requireAuth(http.HandlerFunc(s.handleRDPUnlockAccount)))
+	if platformFeatures().RDP {
+		s.mux.Handle("GET /api/rdp/status", s.requireAuth(http.HandlerFunc(s.handleRDPStatus)))
+		s.mux.Handle("PUT /api/rdp/port", s.requireAuth(http.HandlerFunc(s.handleRDPChangePort)))
+		s.mux.Handle("POST /api/rdp/restart", s.requireAuth(http.HandlerFunc(s.handleRDPRestart)))
+		s.mux.Handle("POST /api/rdp/sessions/{id}/disconnect", s.requireAuth(http.HandlerFunc(s.handleRDPDisconnectSession)))
+		s.mux.Handle("POST /api/rdp/sessions/{id}/logoff", s.requireAuth(http.HandlerFunc(s.handleRDPLogoffSession)))
+		s.mux.Handle("GET /api/rdp/history", s.requireAuth(http.HandlerFunc(s.handleRDPHistory)))
+		s.mux.Handle("GET /api/rdp/accounts", s.requireAuth(http.HandlerFunc(s.handleRDPAccounts)))
+		s.mux.Handle("PUT /api/rdp/accounts/lockout-policy", s.requireAuth(http.HandlerFunc(s.handleRDPUpdateLockoutPolicy)))
+		s.mux.Handle("POST /api/rdp/accounts/unlock", s.requireAuth(http.HandlerFunc(s.handleRDPUnlockAccount)))
+	}
 
 	// Dashboard & Settings
 	s.mux.Handle("GET /api/dashboard", s.requireAuth(http.HandlerFunc(s.handleDashboard)))
@@ -121,13 +128,15 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/update/apply", s.requireAuth(http.HandlerFunc(s.handleUpdateApply)))
 
 	// Firewall
-	s.mux.Handle("GET /api/firewall/rules", s.requireAuth(http.HandlerFunc(s.handleListFirewallRules)))
-	s.mux.Handle("POST /api/firewall/rules", s.requireAuth(http.HandlerFunc(s.handleCreateFirewallRule)))
-	s.mux.Handle("PUT /api/firewall/rules/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateFirewallRule)))
-	s.mux.Handle("POST /api/firewall/rules/{id}/toggle", s.requireAuth(http.HandlerFunc(s.handleToggleFirewallRule)))
-	s.mux.Handle("DELETE /api/firewall/rules/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteFirewallRule)))
-	s.mux.Handle("GET /api/firewall/ports", s.requireAuth(http.HandlerFunc(s.handleListListeningPorts)))
-	s.mux.Handle("GET /api/firewall/system-rules", s.requireAuth(http.HandlerFunc(s.handleListSystemFirewallRules)))
+	if platformFeatures().Firewall {
+		s.mux.Handle("GET /api/firewall/rules", s.requireAuth(http.HandlerFunc(s.handleListFirewallRules)))
+		s.mux.Handle("POST /api/firewall/rules", s.requireAuth(http.HandlerFunc(s.handleCreateFirewallRule)))
+		s.mux.Handle("PUT /api/firewall/rules/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateFirewallRule)))
+		s.mux.Handle("POST /api/firewall/rules/{id}/toggle", s.requireAuth(http.HandlerFunc(s.handleToggleFirewallRule)))
+		s.mux.Handle("DELETE /api/firewall/rules/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteFirewallRule)))
+		s.mux.Handle("GET /api/firewall/ports", s.requireAuth(http.HandlerFunc(s.handleListListeningPorts)))
+		s.mux.Handle("GET /api/firewall/system-rules", s.requireAuth(http.HandlerFunc(s.handleListSystemFirewallRules)))
+	}
 
 	// Nginx
 	s.mux.Handle("GET /api/nginx/status", s.requireAuth(http.HandlerFunc(s.handleNginxStatus)))
@@ -158,14 +167,18 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("DELETE /api/dns-accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteDNSAccount)))
 
 	// SSH
-	s.mux.Handle("GET /api/ssh/status", s.requireAuth(http.HandlerFunc(s.handleSSHStatus)))
-	s.mux.Handle("PUT /api/ssh/config", s.requireAuth(http.HandlerFunc(s.handleSSHUpdateConfig)))
-	s.mux.Handle("POST /api/ssh/start", s.requireAuth(http.HandlerFunc(s.handleSSHStart)))
-	s.mux.Handle("POST /api/ssh/stop", s.requireAuth(http.HandlerFunc(s.handleSSHStop)))
-	s.mux.Handle("POST /api/ssh/sessions/{id}/kick", s.requireAuth(http.HandlerFunc(s.handleSSHKickSession)))
+	if platformFeatures().EmbeddedSSH {
+		s.mux.Handle("GET /api/ssh/status", s.requireAuth(http.HandlerFunc(s.handleSSHStatus)))
+		s.mux.Handle("PUT /api/ssh/config", s.requireAuth(http.HandlerFunc(s.handleSSHUpdateConfig)))
+		s.mux.Handle("POST /api/ssh/start", s.requireAuth(http.HandlerFunc(s.handleSSHStart)))
+		s.mux.Handle("POST /api/ssh/stop", s.requireAuth(http.HandlerFunc(s.handleSSHStop)))
+		s.mux.Handle("POST /api/ssh/sessions/{id}/kick", s.requireAuth(http.HandlerFunc(s.handleSSHKickSession)))
+	}
 
 	// Web Terminal
-	s.mux.Handle("GET /api/terminal/ws", s.requireAuth(http.HandlerFunc(s.handleTerminalWS)))
+	if platformFeatures().WebTerminal {
+		s.mux.Handle("GET /api/terminal/ws", s.requireAuth(http.HandlerFunc(s.handleTerminalWS)))
+	}
 
 	// Embedded SPA static files
 	s.mux.Handle("/", s.spaHandler())

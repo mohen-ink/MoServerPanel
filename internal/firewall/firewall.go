@@ -11,10 +11,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"win-server-panel/internal/config"
+	"win-server-panel/internal/platformproc"
 	"win-server-panel/internal/sysinfo"
 )
 
@@ -494,7 +494,7 @@ func runPowerShell(ctx context.Context, script string) (string, error) {
 		"-ExecutionPolicy", "Bypass",
 		"-Command", fullScript,
 	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	platformproc.Configure(cmd)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

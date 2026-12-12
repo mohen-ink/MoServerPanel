@@ -169,7 +169,7 @@ func (m *Manager) Start(ctx context.Context) {
 	go m.expiryLoop(ctx)
 
 	// 4. Native Windows Event Log monitors (Security 4625 + RdpCoreTS 140).
-	go m.startEVTXMonitors(ctx)
+	go startPlatformMonitors(ctx, m)
 }
 
 func (m *Manager) syncLoop(ctx context.Context) {

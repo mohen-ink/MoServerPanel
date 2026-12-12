@@ -9,8 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-
-	"golang.org/x/sys/windows"
 )
 
 type Store struct {
@@ -66,28 +64,6 @@ func (s *Store) DataDir() string {
 	return s.dataDir
 }
 
-// ExpandLongPath converts Windows 8.3 short path segments (e.g. RUNNER~1) into
-// full long path names so embedded Windows Nginx (which rejects 8.3 short paths) works reliably.
-func ExpandLongPath(path string) string {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return path
-	}
-	buf := make([]uint16, 260)
-	n, err := windows.GetLongPathName(p, &buf[0], uint32(len(buf)))
-	if err != nil || n == 0 {
-		return path
-	}
-	if n > uint32(len(buf)) {
-		buf = make([]uint16, n)
-		n, err = windows.GetLongPathName(p, &buf[0], uint32(len(buf)))
-		if err != nil || n == 0 || n >= uint32(len(buf)) {
-			return path
-		}
-	}
-	return windows.UTF16ToString(buf[:n])
-}
-
 func (s *Store) StoreDir() string {
 	return filepath.Join(s.dataDir, "store")
 }
@@ -141,7 +117,7 @@ func (s *Store) loadAll() error {
 			changed = true
 		}
 		if s.cfg.ListenAddr == "" {
-			s.cfg.ListenAddr = "0.0.0.0"
+			s.cfg.ListenAddr = defaultListenAddr()
 			changed = true
 		}
 		if s.cfg.Port <= 0 {

@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+### Added
+- Linux amd64/arm64 平台构建基础、systemd 服务管理与 Linux 本机 PTY 网页终端。
+- `/api/system/capabilities` 平台能力接口，前端菜单及 Windows 专属 API 按平台能力隔离。
+- Linux 默认仅监听 `127.0.0.1`，默认数据目录为 `/var/lib/mo-server-panel`，并提供安装/卸载脚本。
+- Linux 系统指标中的 Swap 与 Load Average，并为受管 Nginx 配置加入原子写入及变更前备份。
+
+### Changed
+- Windows/Linux 专属系统调用按 Go 平台文件隔离；更新检查按当前操作系统和架构选择发布附件。
+- 多平台构建脚本及 Linux CI 测试工作流。
+
+### Limitations
+- Linux 第一阶段暂不提供 Windows 防火墙、RDP、Fail2Ban 原生封禁、内置 SSH/SFTP 与账户安全审计能力；Linux 依赖系统 OpenSSH。
+- Linux Nginx/SSL 管理尚未在 Debian/Ubuntu 目标机实测；系统 Nginx 安装交互、systemd Nginx 生命周期联动、配置回滚故障注入和证书部署权限仍需实机验证。
+- Linux 自动更新的二进制替换/服务重启流程尚未适配完成；Linux 更新接口应视为不可用，使用安装脚本升级。
+
 ## [0.1.8] - 2026-12-06
 
 ### Added

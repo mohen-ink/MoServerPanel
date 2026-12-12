@@ -19,7 +19,7 @@ import {
   TerminalSquare,
   X,
 } from 'lucide-react';
-import { api, AuthStatus } from './api/client';
+import { api, AuthStatus, PlatformCapabilities } from './api/client';
 import { SetupPage } from './pages/SetupPage';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -73,6 +73,7 @@ const THEME_META: Record<ThemeMode, { icon: typeof Sun; title: string }> = {
 
 export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [capabilities, setCapabilities] = useState<PlatformCapabilities | null>(null);
   const [tab, setTab] = useState('dashboard');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const { mode, setMode } = useTheme();
@@ -88,6 +89,7 @@ export default function App() {
 
   useEffect(() => {
     checkAuth();
+    api.capabilities().then(setCapabilities).catch(() => setCapabilities(null));
   }, []);
 
   if (!auth) {
@@ -127,7 +129,24 @@ export default function App() {
     setAuth({ ...auth, authenticated: false });
   };
 
-  const currentItem = allNavItems.find((i) => i.key === tab) || allNavItems[0];
+  const supportedNavGroups = navGroups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => {
+      const features = capabilities?.features;
+      if (!features) return true;
+      if (item.key === 'firewall') return features.firewall;
+      if (item.key === 'security') return features.securityAudit;
+      if (item.key === 'nginx') return features.nginx;
+      if (item.key === 'certs') return features.certificates;
+      if (item.key === 'rdp') return features.rdp;
+      if (item.key === 'ssh') return features.embeddedSsh;
+      if (item.key === 'terminal') return features.webTerminal;
+      return true;
+    }),
+  })).filter((group) => group.items.length > 0);
+  const supportedItems = supportedNavGroups.flatMap((group) => group.items);
+  const currentItem = supportedItems.find((i) => i.key === tab) || supportedItems[0] || allNavItems[0];
+  const activeTab = supportedItems.some((item) => item.key === tab) ? tab : 'dashboard';
   const themeMeta = THEME_META[mode];
   const cycleTheme = () => {
     const idx = THEME_CYCLE.indexOf(mode);
@@ -166,7 +185,7 @@ export default function App() {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-3">
-        {navGroups.map((group, groupIdx) => (
+        {supportedNavGroups.map((group, groupIdx) => (
           <div key={group.title}>
             <div
               className={cn(
@@ -179,7 +198,7 @@ export default function App() {
             <div className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
-                const active = tab === item.key;
+                const active = activeTab === item.key;
                 return (
                   <button
                     key={item.key}
@@ -264,16 +283,16 @@ export default function App() {
         </header>
 
         <main className="flex-1 overflow-y-auto">
-          <div key={tab} className="animate-page mx-auto w-full max-w-[1400px] px-4 py-6 lg:px-8">
-            {tab === 'dashboard' && <DashboardPage onNavigate={setTab} />}
-            {tab === 'firewall' && <FirewallPage />}
-            {tab === 'security' && <SecurityPage onNavigate={setTab} />}
-            {tab === 'nginx' && <NginxPage />}
-            {tab === 'certs' && <CertsPage />}
-            {tab === 'rdp' && <RdpPage onNavigate={setTab} />}
-            {tab === 'ssh' && <SshPage />}
-            {tab === 'terminal' && <TerminalPage />}
-            {tab === 'settings' && <SettingsPage />}
+          <div key={activeTab} className="animate-page mx-auto w-full max-w-[1400px] px-4 py-6 lg:px-8">
+            {activeTab === 'dashboard' && <DashboardPage onNavigate={setTab} capabilities={capabilities} />}
+            {activeTab === 'firewall' && <FirewallPage />}
+            {activeTab === 'security' && <SecurityPage onNavigate={setTab} />}
+            {activeTab === 'nginx' && <NginxPage />}
+            {activeTab === 'certs' && <CertsPage />}
+            {activeTab === 'rdp' && <RdpPage onNavigate={setTab} />}
+            {activeTab === 'ssh' && <SshPage />}
+            {activeTab === 'terminal' && <TerminalPage />}
+            {activeTab === 'settings' && <SettingsPage />}
           </div>
         </main>
       </div>

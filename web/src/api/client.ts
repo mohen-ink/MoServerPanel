@@ -5,6 +5,21 @@ export interface AuthStatus {
   version: string;
 }
 
+export interface PlatformCapabilities {
+  os: string;
+  arch: string;
+  version: string;
+  features: {
+    firewall: boolean;
+    rdp: boolean;
+    embeddedSsh: boolean;
+    webTerminal: boolean;
+    nginx: boolean;
+    certificates: boolean;
+    securityAudit: boolean;
+  };
+}
+
 export interface DiskInfo {
   mountpoint: string;
   fstype: string;
@@ -461,6 +476,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  capabilities: () => request<PlatformCapabilities>('/api/system/capabilities'),
   // Auth
   authStatus: () => request<AuthStatus>('/api/auth/status'),
   setup: (username: string, password: string) =>

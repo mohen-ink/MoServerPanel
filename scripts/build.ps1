@@ -2,8 +2,14 @@ param(
     [string]$Output = "$PSScriptRoot\..\mo-server-panel.exe",
     [string]$Version = "0.1.8",
     [switch]$SkipFrontend,
-    [switch]$SkipNginxFetch
+    [switch]$SkipNginxFetch,
+    [switch]$AllPlatforms
 )
+
+if ($AllPlatforms) {
+    & "$PSScriptRoot\build-all.ps1" -Version $Version -SkipFrontend:$SkipFrontend
+    exit $LASTEXITCODE
+}
 
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path "$PSScriptRoot\.."

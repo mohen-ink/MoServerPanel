@@ -110,6 +110,9 @@ func (s *Server) handleCreateNginxSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
+	if !platformFeatures().Firewall {
+		req.AutoAllowFirewall = false
+	}
 	site, fwRes, err := s.nginxMgr.CreateSiteWithResult(r.Context(), req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -127,6 +130,9 @@ func (s *Server) handleUpdateNginxSite(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
+	}
+	if !platformFeatures().Firewall {
+		req.AutoAllowFirewall = false
 	}
 	site, fwRes, err := s.nginxMgr.UpdateSiteWithResult(r.Context(), id, req)
 	if err != nil {

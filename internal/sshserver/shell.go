@@ -7,11 +7,11 @@ import (
 	"io"
 	"os/exec"
 	"strings"
-	"syscall"
 	"unicode/utf16"
 
 	"golang.org/x/crypto/ssh"
 
+	"win-server-panel/internal/platformproc"
 	"win-server-panel/internal/pty"
 )
 
@@ -128,7 +128,7 @@ func (m *Manager) runExecCommand(command string, channel ssh.Channel) uint32 {
 		cmd = exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellUTF16LE(script))
 	}
 	cmd.Dir = pty.ResolveWorkDir(sshCfg.WorkDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	platformproc.Configure(cmd)
 	cmd.Stdout = channel
 	cmd.Stderr = channel.Stderr()
 

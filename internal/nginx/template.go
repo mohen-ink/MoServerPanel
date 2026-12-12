@@ -21,7 +21,7 @@ events {
 }
 
 http {
-    include       mime.types;
+    include       {{ .MimeTypes }};
     default_type  application/octet-stream;
 
     sendfile        on;
@@ -151,7 +151,10 @@ type siteTemplateData struct {
 }
 
 func RenderMasterConfig() string {
-	return masterConfTemplate
+	tmpl, _ := template.New("master").Parse(masterConfTemplate)
+	var out bytes.Buffer
+	_ = tmpl.Execute(&out, struct{ MimeTypes string }{MimeTypes: mimeTypesPath()})
+	return out.String()
 }
 
 func RenderSiteConfig(site config.ProxySite, cert *config.Certificate, acmeWebroot string) (string, error) {

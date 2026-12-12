@@ -1,3 +1,5 @@
+//go:build windows
+
 package rdp
 
 import (
@@ -56,30 +58,30 @@ type winUserInfo1 struct {
 }
 
 type winUserInfo2 struct {
-	Name          *uint16
-	Password      *uint16
-	PasswordAge   uint32
-	Priv          uint32
-	HomeDir       *uint16
-	Comment       *uint16
-	Flags         uint32
-	ScriptPath    *uint16
-	AuthFlags     uint32
-	FullName      *uint16
-	UsrComment    *uint16
-	Parms         *uint16
-	Workstations  *uint16
-	LastLogon     uint32
-	LastLogoff    uint32
-	AcctExpires   uint32
-	MaxStorage    uint32
-	UnitsPerWeek  uint32
-	LogonHours    *byte
-	BadPwCount    uint32
-	NumLogons     uint32
-	LogonServer   *uint16
-	CountryCode   uint32
-	CodePage      uint32
+	Name         *uint16
+	Password     *uint16
+	PasswordAge  uint32
+	Priv         uint32
+	HomeDir      *uint16
+	Comment      *uint16
+	Flags        uint32
+	ScriptPath   *uint16
+	AuthFlags    uint32
+	FullName     *uint16
+	UsrComment   *uint16
+	Parms        *uint16
+	Workstations *uint16
+	LastLogon    uint32
+	LastLogoff   uint32
+	AcctExpires  uint32
+	MaxStorage   uint32
+	UnitsPerWeek uint32
+	LogonHours   *byte
+	BadPwCount   uint32
+	NumLogons    uint32
+	LogonServer  *uint16
+	CountryCode  uint32
+	CodePage     uint32
 }
 
 type winUserInfo1008 struct {

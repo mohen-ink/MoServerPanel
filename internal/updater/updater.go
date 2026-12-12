@@ -3,7 +3,6 @@ package updater
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,23 +13,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
-	"unicode/utf16"
 
 	"win-server-panel/internal/config"
 	"win-server-panel/internal/netproxy"
+	"win-server-panel/internal/platformproc"
 	"win-server-panel/internal/service"
 )
 
 const (
-	DefaultRepo      = "mohen-ink/MoServerPanel"
-	DefaultAssetName = "mo-server-panel.exe"
-	ChecksumFileName = "SHA256SUMS.txt"
-	defaultAPIBase   = "https://api.github.com"
+	DefaultRepo         = "mohen-ink/MoServerPanel"
+	DefaultAssetName    = "mo-server-panel.exe"
+	LinuxAMD64AssetName = "mo-server-panel-linux-amd64"
+	LinuxARM64AssetName = "mo-server-panel-linux-arm64"
+	ChecksumFileName    = "SHA256SUMS.txt"
+	defaultAPIBase      = "https://api.github.com"
 )
 
 type CheckResult struct {
@@ -121,6 +122,16 @@ func NewManager(currentVersion string, shutdownFn func()) *Manager {
 	}
 }
 
+func currentAssetName() string {
+	if runtime.GOOS == "linux" {
+		if runtime.GOARCH == "arm64" {
+			return LinuxARM64AssetName
+		}
+		return LinuxAMD64AssetName
+	}
+	return DefaultAssetName
+}
+
 // SetProxyProvider configures dynamic proxy resolution (evaluated on each request).
 func (m *Manager) SetProxyProvider(fn func() config.ProxyConfig) {
 	m.transport.Proxy = netproxy.ProxyFunc(fn)
@@ -206,9 +217,10 @@ func (m *Manager) Check(ctx context.Context) (*CheckResult, error) {
 		PublishedAt:    rel.PublishedAt,
 	}
 
+	wantedAsset := currentAssetName()
 	for _, a := range rel.Assets {
 		switch {
-		case strings.EqualFold(a.Name, DefaultAssetName) || (res.DownloadURL == "" && strings.HasSuffix(strings.ToLower(a.Name), ".exe")):
+		case strings.EqualFold(a.Name, wantedAsset):
 			res.AssetName = a.Name
 			res.AssetSize = a.Size
 			res.DownloadURL = a.BrowserDownloadURL
@@ -262,7 +274,7 @@ func (m *Manager) StartAsyncUpdate() (Status, error) {
 			return
 		}
 		if rel.DownloadURL == "" {
-			m.fail(fmt.Errorf("Release %s 中未找到 %s 下载附件", rel.TagName, DefaultAssetName))
+			m.fail(fmt.Errorf("Release %s 中未找到 %s 下载附件", rel.TagName, currentAssetName()))
 			return
 		}
 
@@ -283,7 +295,7 @@ func (m *Manager) StartAsyncUpdate() (Status, error) {
 // ApplyCLI performs a synchronous update suitable for CLI invocation (`mo-server-panel.exe update`).
 func (m *Manager) ApplyCLI(ctx context.Context, rel *CheckResult, progressFn func(downloaded, total int64)) error {
 	if rel.DownloadURL == "" {
-		return fmt.Errorf("Release %s 中未找到 %s 下载附件", rel.TagName, DefaultAssetName)
+		return fmt.Errorf("Release %s 中未找到 %s 下载附件", rel.TagName, currentAssetName())
 	}
 	if err := m.downloadVerifyAndSwapWithProgress(ctx, rel, progressFn); err != nil {
 		return err
@@ -414,7 +426,7 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 		s.Message = "正在校验文件完整性 (SHA256)..."
 	})
 
-	if err := verifyPEHeader(newPath); err != nil {
+	if err := verifyExecutable(newPath); err != nil {
 		_ = os.Remove(newPath)
 		return err
 	}
@@ -439,7 +451,7 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 	verCtx, verCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer verCancel()
 	checkCmd := exec.CommandContext(verCtx, newPath, "version")
-	checkCmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	platformproc.Configure(checkCmd)
 	out, err := checkCmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "MoServerPanel") {
 		_ = os.Remove(newPath)
@@ -469,6 +481,21 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 }
 
 func (m *Manager) triggerRestart(targetVersion string) error {
+	if runtime.GOOS == "linux" {
+		m.setStatus(func(s *Status) {
+			s.State = StateRestarting
+			s.RestartMode = "service"
+			s.Message = fmt.Sprintf("已更新到 v%s，正在重启 systemd 服务...", targetVersion)
+		})
+		if service.IsWindowsService() {
+			cmd := exec.Command("systemctl", "restart", "mo-server-panel.service")
+			if err := cmd.Start(); err != nil {
+				return fmt.Errorf("重启 systemd 服务失败: %w", err)
+			}
+			return nil
+		}
+		return errors.New("Linux 前台运行模式更新完成，请手动重启面板进程")
+	}
 	if service.IsWindowsService() {
 		m.setStatus(func(s *Status) {
 			s.State = StateRestarting
@@ -551,16 +578,6 @@ func (m *Manager) triggerRestart(targetVersion string) error {
 	return nil
 }
 
-func encodePowerShellCommand(script string) string {
-	u16 := utf16.Encode([]rune(script))
-	b := make([]byte, len(u16)*2)
-	for i, v := range u16 {
-		b[i*2] = byte(v)
-		b[i*2+1] = byte(v >> 8)
-	}
-	return base64.StdEncoding.EncodeToString(b)
-}
-
 func spawnDetachedPowerShell(script string) error {
 	// NOTE: Do NOT combine DETACHED_PROCESS (0x08) with CREATE_NO_WINDOW (0x08000000);
 	// on Windows they conflict and cause powershell.exe to exit silently without running the script.
@@ -573,9 +590,7 @@ func spawnDetachedPowerShell(script string) error {
 		"-EncodedCommand", encodePowerShellCommand(script),
 	)
 	// CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: 0x08000000 | 0x00000200,
-	}
+	platformproc.ConfigureDetached(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -626,22 +641,6 @@ func ParseChecksum(content, assetName string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("在 %s 中未找到 %s 的有效 SHA256 记录", ChecksumFileName, assetName)
-}
-
-func verifyPEHeader(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var magic [2]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil {
-		return fmt.Errorf("读取文件头失败: %w", err)
-	}
-	if magic[0] != 'M' || magic[1] != 'Z' {
-		return errors.New("下载的文件不是有效的 Windows 可执行程序（缺少 MZ 头）")
-	}
-	return nil
 }
 
 func currentExePath() (string, error) {

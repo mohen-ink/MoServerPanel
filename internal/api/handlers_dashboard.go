@@ -119,7 +119,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	addr := strings.TrimSpace(req.ListenAddr)
 	if addr == "" {
-		addr = "0.0.0.0"
+		addr = defaultListenAddr()
 	}
 
 	if err := s.store.UpdateConfig(func(c *config.PanelConfig) error {

@@ -179,9 +179,9 @@ type FirewallRule struct {
 	ID            string    `json:"id"`
 	WinRuleName   string    `json:"winRuleName"`
 	Name          string    `json:"name"`
-	Protocol      string    `json:"protocol"` // "TCP", "UDP", "Any"
-	Port          string    `json:"port"`     // e.g. "80", "8000-8010"
-	Action        string    `json:"action"`   // "Allow", "Block"
+	Protocol      string    `json:"protocol"`      // "TCP", "UDP", "Any"
+	Port          string    `json:"port"`          // e.g. "80", "8000-8010"
+	Action        string    `json:"action"`        // "Allow", "Block"
 	RemoteAddress string    `json:"remoteAddress"` // "Any" or comma-separated IPs/CIDRs
 	Enabled       bool      `json:"enabled"`
 	Remark        string    `json:"remark"`
@@ -191,7 +191,7 @@ type FirewallRule struct {
 
 func DefaultPanelConfig(jwtSecret string) PanelConfig {
 	return PanelConfig{
-		ListenAddr: "0.0.0.0",
+		ListenAddr: defaultListenAddr(),
 		Port:       8900,
 		Auth: AuthConfig{
 			Initialized:   false,
@@ -204,7 +204,7 @@ func DefaultPanelConfig(jwtSecret string) PanelConfig {
 		SSH: SSHConfig{
 			Enabled:      false,
 			AutoStart:    false,
-			ListenAddr:   "0.0.0.0",
+			ListenAddr:   defaultListenAddr(),
 			Port:         2222,
 			Username:     "admin",
 			DefaultShell: "powershell",

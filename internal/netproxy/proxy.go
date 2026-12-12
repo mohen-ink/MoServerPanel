@@ -10,12 +10,8 @@ import (
 	"path"
 	"strings"
 
-	"golang.org/x/sys/windows/registry"
-
 	"win-server-panel/internal/config"
 )
-
-const internetSettingsKey = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 
 // Validate normalizes and validates a ProxyConfig.
 func Validate(in config.ProxyConfig) (config.ProxyConfig, error) {
@@ -92,11 +88,11 @@ func ProxyFunc(getCfg func() config.ProxyConfig) func(*http.Request) (*url.URL, 
 				return nil, nil
 			}
 			return normalizeProxyURL(cfg.URL)
-		default: // "auto": environment variable first, then Windows system proxy
+		default:
 			if envURL, err := http.ProxyFromEnvironment(req); err == nil && envURL != nil {
 				return envURL, nil
 			}
-			return resolveWindowsSystemProxy(req)
+			return resolveSystemProxy(req)
 		}
 	}
 }
@@ -109,37 +105,7 @@ func DetectSystemProxy() (proxyURL string, source string) {
 			return val, "env"
 		}
 	}
-	enabled, server, _ := readWindowsProxyRegistry()
-	if !enabled || server == "" {
-		return "", ""
-	}
-	if u, err := ParseWindowsProxyServer(server, "https"); err == nil && u != nil {
-		return u.String(), "windows"
-	}
-	return server, "windows"
-}
-
-func resolveWindowsSystemProxy(req *http.Request) (*url.URL, error) {
-	if req != nil && req.URL != nil && isLoopbackHost(req.URL.Hostname()) {
-		return nil, nil
-	}
-	enabled, server, override := readWindowsProxyRegistry()
-	if !enabled || server == "" {
-		return nil, nil
-	}
-	if req != nil && req.URL != nil && ShouldBypassWindowsProxy(req.URL.Hostname(), override) {
-		return nil, nil
-	}
-	scheme := "https"
-	if req != nil && req.URL != nil && req.URL.Scheme != "" {
-		scheme = req.URL.Scheme
-	}
-	u, err := ParseWindowsProxyServer(server, scheme)
-	if err != nil {
-		// Ignore malformed registry values instead of breaking direct requests
-		return nil, nil
-	}
-	return u, nil
+	return detectSystemProxy()
 }
 
 func isLoopbackHost(host string) bool {
@@ -151,25 +117,6 @@ func isLoopbackHost(host string) bool {
 		return true
 	}
 	return false
-}
-
-func readWindowsProxyRegistry() (enabled bool, server string, override string) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE)
-	if err != nil {
-		return false, "", ""
-	}
-	defer k.Close()
-
-	enVal, _, err := k.GetIntegerValue("ProxyEnable")
-	if err != nil || enVal == 0 {
-		return false, "", ""
-	}
-	srv, _, err := k.GetStringValue("ProxyServer")
-	if err != nil {
-		return false, "", ""
-	}
-	ov, _, _ := k.GetStringValue("ProxyOverride")
-	return true, strings.TrimSpace(srv), strings.TrimSpace(ov)
 }
 
 // ParseWindowsProxyServer parses the Windows Internet Settings ProxyServer value.

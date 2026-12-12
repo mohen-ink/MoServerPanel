@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/process"
 
 	"win-server-panel/internal/config"
+	"win-server-panel/internal/platformproc"
 )
 
 type Status struct {
@@ -112,14 +112,11 @@ func SiteRequiredPorts(site config.ProxySite) []int {
 
 func (m *Manager) NginxDir() string {
 	cfg := m.store.GetConfig()
-	if strings.TrimSpace(cfg.Nginx.CustomPath) != "" {
-		return config.ExpandLongPath(strings.TrimSpace(cfg.Nginx.CustomPath))
-	}
-	return m.store.NginxDir()
+	return resolveNginxDir(m.store, cfg.Nginx.CustomPath)
 }
 
 func (m *Manager) ExePath() string {
-	return filepath.Join(m.NginxDir(), "nginx.exe")
+	return nginxExecutablePath(m.NginxDir())
 }
 
 func (m *Manager) ConfDir() string {
@@ -135,13 +132,13 @@ func (m *Manager) EnsureReady() error {
 func (m *Manager) ensureReadyLocked() error {
 	dir := m.NginxDir()
 	cfg := m.store.GetConfig()
-	if strings.TrimSpace(cfg.Nginx.CustomPath) == "" {
+	if strings.TrimSpace(cfg.Nginx.CustomPath) == "" && hasEmbeddedNginx() {
 		if err := EnsureExtracted(dir); err != nil {
 			return err
 		}
 	} else {
-		if _, err := os.Stat(filepath.Join(dir, "nginx.exe")); err != nil {
-			return fmt.Errorf("自定义 Nginx 路径下未找到 nginx.exe: %w", err)
+		if _, err := os.Stat(nginxExecutablePath(dir)); err != nil {
+			return fmt.Errorf("Nginx 可执行文件不可用: %w", err)
 		}
 		for _, sub := range []string{"conf", filepath.Join("conf", "conf.d"), "logs", "temp"} {
 			_ = os.MkdirAll(filepath.Join(dir, sub), 0o755)
@@ -149,7 +146,7 @@ func (m *Manager) ensureReadyLocked() error {
 	}
 
 	masterPath := filepath.Join(dir, "conf", "nginx.conf")
-	if err := os.WriteFile(masterPath, []byte(RenderMasterConfig()), 0o644); err != nil {
+	if err := writeManagedConfig(masterPath, []byte(RenderMasterConfig()), 0o644); err != nil {
 		return fmt.Errorf("写入主配置 nginx.conf 失败: %w", err)
 	}
 	return m.syncAllSitesLocked()
@@ -182,7 +179,7 @@ func (m *Manager) syncAllSitesLocked() error {
 		}
 		fname := site.ID + ".conf"
 		validFiles[fname] = true
-		if err := os.WriteFile(filepath.Join(confDir, fname), []byte(rendered), 0o644); err != nil {
+		if err := writeManagedConfig(filepath.Join(confDir, fname), []byte(rendered), 0o644); err != nil {
 			return err
 		}
 	}
@@ -206,7 +203,7 @@ func (m *Manager) syncAllSitesLocked() error {
 
 func (m *Manager) Status() Status {
 	dir := m.NginxDir()
-	exe := filepath.Join(dir, "nginx.exe")
+	exe := nginxExecutablePath(dir)
 	_, statErr := os.Stat(exe)
 	installed := statErr == nil
 
@@ -262,7 +259,7 @@ func (m *Manager) detectRunningPID() (int32, bool) {
 func (m *Manager) readVersion(dir, exe string) string {
 	cmd := exec.Command(exe, "-v")
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	platformproc.Configure(cmd)
 	out, _ := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if idx := strings.Index(s, "nginx/"); idx >= 0 {
@@ -279,12 +276,12 @@ func (m *Manager) TestConfig() (string, error) {
 
 func (m *Manager) testConfigLocked() (string, error) {
 	dir := m.NginxDir()
-	exe := filepath.Join(dir, "nginx.exe")
+	exe := nginxExecutablePath(dir)
 	prefix := dir + string(os.PathSeparator)
 
 	cmd := exec.Command(exe, "-t", "-p", prefix, "-c", "conf/nginx.conf")
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	platformproc.Configure(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -310,12 +307,12 @@ func (m *Manager) startLocked() error {
 	}
 
 	dir := m.NginxDir()
-	exe := filepath.Join(dir, "nginx.exe")
+	exe := nginxExecutablePath(dir)
 	prefix := dir + string(os.PathSeparator)
 
 	cmd := exec.Command(exe, "-p", prefix, "-c", "conf/nginx.conf")
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	platformproc.Configure(cmd)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动 Nginx 失败: %w", err)
 	}
@@ -362,12 +359,12 @@ func (m *Manager) stopLocked() error {
 		return nil
 	}
 	dir := m.NginxDir()
-	exe := filepath.Join(dir, "nginx.exe")
+	exe := nginxExecutablePath(dir)
 	prefix := dir + string(os.PathSeparator)
 
 	cmd := exec.Command(exe, "-p", prefix, "-c", "conf/nginx.conf", "-s", "quit")
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	platformproc.Configure(cmd)
 	_ = cmd.Run()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -381,7 +378,7 @@ func (m *Manager) stopLocked() error {
 	// Fallback: force stop
 	stopCmd := exec.Command(exe, "-p", prefix, "-c", "conf/nginx.conf", "-s", "stop")
 	stopCmd.Dir = dir
-	stopCmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	platformproc.Configure(stopCmd)
 	_ = stopCmd.Run()
 
 	time.Sleep(300 * time.Millisecond)
@@ -413,12 +410,12 @@ func (m *Manager) reloadLocked() error {
 		return nil
 	}
 	dir := m.NginxDir()
-	exe := filepath.Join(dir, "nginx.exe")
+	exe := nginxExecutablePath(dir)
 	prefix := dir + string(os.PathSeparator)
 
 	cmd := exec.Command(exe, "-p", prefix, "-c", "conf/nginx.conf", "-s", "reload")
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	platformproc.Configure(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -769,7 +766,7 @@ func (m *Manager) applySingleSiteWithRollbackLocked(site config.ProxySite) error
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(confPath, []byte(rendered), 0o644); err != nil {
+		if err := writeManagedConfig(confPath, []byte(rendered), 0o644); err != nil {
 			return fmt.Errorf("写入站点配置失败: %w", err)
 		}
 	} else {
@@ -914,6 +911,9 @@ func (m *Manager) readTailLog(path string, maxLines int) string {
 func (m *Manager) UpdateSettings(autoStart bool, customPath *string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := validateNginxCustomPath(customPath); err != nil {
+		return err
+	}
 	return m.store.UpdateConfig(func(c *config.PanelConfig) error {
 		c.Nginx.AutoStart = autoStart
 		if customPath != nil {

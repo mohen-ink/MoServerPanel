@@ -59,14 +59,13 @@ jobs:
           "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Resolved version: $version (tag=$tag, prerelease=$isPrerelease)"
 
-      - name: Build single-binary executable
+      - name: Build Windows and Linux binaries
         env:
           BUILD_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           $releaseDir = Join-Path $PWD 'release'
           New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-          $outExe = Join-Path $releaseDir 'mo-server-panel.exe'
-          .\scripts\build.ps1 -Version $env:BUILD_VERSION -Output $outExe
+          .\scripts\build-all.ps1 -Version $env:BUILD_VERSION -OutputDir $releaseDir
 
       - name: Run Go tests
         run: go test -v ./...
@@ -74,8 +73,6 @@ jobs:
       - name: Verify binary & generate SHA256SUMS
         run: |
           .\release\mo-server-panel.exe version
-          $hash = (Get-FileHash -Algorithm SHA256 -Path .\release\mo-server-panel.exe).Hash.ToLower()
-          "$hash  mo-server-panel.exe" | Set-Content -Path .\release\SHA256SUMS.txt -Encoding ascii
           Get-Content .\release\SHA256SUMS.txt
 
       - name: Extract release notes from CHANGELOG.md
@@ -124,9 +121,11 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mo-server-panel-windows-amd64
+          name: mo-server-panel-multi-platform
           path: |
             release/mo-server-panel.exe
+            release/mo-server-panel-linux-amd64
+            release/mo-server-panel-linux-arm64
             release/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -141,4 +140,66 @@ jobs:
           generate_release_notes: ${{ steps.changelog.outputs.has_notes != 'true' }}
           files: |
             release/mo-server-panel.exe
+            release/mo-server-panel-linux-amd64
+            release/mo-server-panel-linux-arm64
             release/SHA256SUMS.txt
+
+  test-linux:
+    name: Test Linux (amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Build frontend
+        run: npm ci && npm run build
+        working-directory: web
+      - name: Run Linux Go tests
+        run: go test ./...
+
+  test-linux-nginx:
+    name: Test Linux Nginx integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install Nginx and runtime tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx curl
+      - name: Build frontend assets
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Compile frontend
+        run: npm ci && npm run build
+        working-directory: web
+      - name: Run Linux tests
+        run: go test ./...
+      - name: Compile Linux amd64 binary
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -ldflags '-s -w -X main.Version=ci' -o /tmp/mo-server-panel-linux-amd64 ./cmd/panel
+      - name: Check Linux binary metadata
+        run: |
+          file /tmp/mo-server-panel-linux-amd64
+          /tmp/mo-server-panel-linux-amd64 version

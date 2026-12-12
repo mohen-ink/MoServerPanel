@@ -6,6 +6,7 @@
 *.dylib
 dist/
 build/
+release/
 
 # Embedded third-party downloads (fetched by scripts/fetch-nginx.ps1)
 internal/nginx/embed/nginx.zip

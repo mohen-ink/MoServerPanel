@@ -14,7 +14,7 @@ import {
   ShieldAlert,
   Terminal,
 } from 'lucide-react';
-import { api, DashboardData, formatBytes, formatUptime } from '../api/client';
+import { api, DashboardData, formatBytes, formatUptime, PlatformCapabilities } from '../api/client';
 import {
   AdminBanner,
   Badge,
@@ -50,7 +50,7 @@ const MetricCard: React.FC<{
   </div>
 );
 
-export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
+export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabilities?: PlatformCapabilities | null }> = ({ onNavigate, capabilities }) => {
   const { showToast } = useToast();
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -80,6 +80,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({
   if (!data) return null;
 
   const { system, nginx, ssh, firewall, certs, security } = data;
+  const features = capabilities?.features;
 
   return (
     <div>
@@ -157,7 +158,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({
           className="xl:col-span-2"
           bodyClassName="grid grid-cols-1 sm:grid-cols-2 gap-3"
         >
-          <button
+          {(!features || features.firewall) && <button
             type="button"
             onClick={() => onNavigate('firewall')}
             className="group text-left rounded-lg border border-line p-4 hover:border-brand/40 hover:bg-surface-2/50 transition cursor-pointer"
@@ -184,9 +185,9 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({
               </div>
               <ChevronRight className="w-4 h-4 text-fg-3 opacity-0 group-hover:opacity-100 transition shrink-0" />
             </div>
-          </button>
+          </button>}
 
-          <button
+          {(!features || features.embeddedSsh) && <button
             type="button"
             onClick={() => onNavigate('nginx')}
             className="group text-left rounded-lg border border-line p-4 hover:border-brand/40 hover:bg-surface-2/50 transition cursor-pointer"
@@ -212,7 +213,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({
             <div className="text-xs text-fg-3 mt-1.5 truncate">
               {nginx.version || '内嵌 Nginx 就绪'}
             </div>
-          </button>
+          </button>}
 
           <button
             type="button"
@@ -270,7 +271,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({
             </div>
           </button>
 
-          {security && (
+          {(!features || features.securityAudit) && security && (
             <button
               type="button"
               onClick={() => onNavigate('security')}
