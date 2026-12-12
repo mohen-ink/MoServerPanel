@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9a-zA-Z.-]+)?$')][string]$Version = "0.1.9-dev",
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9a-zA-Z.-]+)?$')][string]$Version = "0.2.0",
     [string]$OutputDir = "$PSScriptRoot\..\release",
     [switch]$SkipFrontend
 )

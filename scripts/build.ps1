@@ -1,6 +1,6 @@
 param(
     [string]$Output = "$PSScriptRoot\..\mo-server-panel.exe",
-    [string]$Version = "0.1.8",
+    [string]$Version = "0.2.0",
     [switch]$SkipFrontend,
     [switch]$SkipNginxFetch,
     [switch]$AllPlatforms
