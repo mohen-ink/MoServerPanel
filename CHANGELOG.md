@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-12
+
+### Added
+- Linux 支持一键安装。首次安装可选择端口和监听范围，默认仅监听 `127.0.0.1:8900`。完成后显示 SSH 隧道、首次初始化和服务管理指引。
+
+```bash
+# root 直接登录
+curl -fsSL https://github.com/mohen-ink/MoServerPanel/releases/latest/download/install-linux.sh | bash
+
+# 普通用户登录
+curl -fsSL https://github.com/mohen-ink/MoServerPanel/releases/latest/download/install-linux.sh | sudo bash
+```
+
+### Changed
+- 安装脚本按架构下载最新正式版，也可使用同目录下的本地程序离线安装。安装时不再下载或验证 SHA256 校验文件。面板自更新仍校验 SHA256。
+- Linux 安装不再创建系统账号。通过 `sudo` 安装时沿用原登录用户，直接以 `root` 安装时使用 `root`。已有账号不会被删除。
+- 重装保留已保存的监听地址和端口。从 0.2.0 迁移时请确认运行账号可以读写原数据目录，脚本不会自动更改已有文件的归属。
+
 ## [0.2.0] - 2026-12-12
 
 MoServerPanel 首次支持 Linux。Windows 用户继续使用 `mo-server-panel.exe`。Linux 用户请按架构下载二进制文件，将它与 `install-linux.sh`、`SHA256SUMS.txt` 放在同一目录，运行 `sudo bash install-linux.sh`。
@@ -114,7 +132,8 @@ MoServerPanel 首次支持 Linux。Windows 用户继续使用 `mo-server-panel.e
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.6...v0.1.7
