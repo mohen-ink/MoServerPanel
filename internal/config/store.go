@@ -37,7 +37,7 @@ func NewStore(dataDir string) (*Store, error) {
 		filepath.Join(absDir, "acme-accounts"),
 	}
 	for _, d := range subDirs {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, fmt.Errorf("create dir %s: %w", d, err)
 		}
 	}
@@ -66,6 +66,30 @@ func (s *Store) DataDir() string {
 
 func (s *Store) StoreDir() string {
 	return filepath.Join(s.dataDir, "store")
+}
+
+func (s *Store) PrepareSetupCode() error {
+	code, err := randomHex(24)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.StoreDir(), "setup-code")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		stat, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !stat.Mode().IsRegular() || stat.Size() != 49 || stat.Mode().Perm()&0077 != 0 {
+			return errors.New("初始化码文件无效，请在本机检查权限")
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(code + "\n")
+	return errors.Join(err, file.Close())
 }
 
 func (s *Store) CertsDir() string {
@@ -133,7 +157,7 @@ func (s *Store) loadAll() error {
 			changed = true
 		}
 		if s.cfg.SSH.DefaultShell == "" {
-			s.cfg.SSH.DefaultShell = "powershell"
+			s.cfg.SSH.DefaultShell = defaultShell
 			changed = true
 		}
 		if s.cfg.Proxy.Mode == "" {
@@ -533,8 +557,21 @@ func atomicWriteJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+	return WritePrivate(path, data)
+}
+
+func WritePrivate(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".msp-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
 	// On Windows os.Rename replaces existing destination in Go 1.5+ via MoveFileEx MOVEFILE_REPLACE_EXISTING.

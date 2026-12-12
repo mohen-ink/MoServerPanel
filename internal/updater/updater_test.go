@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 func TestCompareVersions(t *testing.T) {

@@ -187,6 +187,15 @@ func Stop() error {
 	return nil
 }
 
+func Restart() error {
+	if err := Stop(); err != nil {
+		return err
+	}
+	return Start()
+}
+
+func RestartAfterUpgrade() error { return Restart() }
+
 func Status() (string, error) {
 	m, err := mgr.Connect()
 	if err != nil {

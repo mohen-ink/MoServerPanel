@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"strconv"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/nginx"
-	"win-server-panel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/nginx"
 )
 
 type nginxSiteMutationResponse struct {
@@ -100,7 +100,7 @@ func (s *Server) handleListNginxSites(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":   s.nginxMgr.ListSitesWithFirewall(),
 		"status":  s.nginxMgr.Status(),
-		"isAdmin": sysinfo.IsElevated(),
+		"isAdmin": firewall.CanManageSystemFirewall(),
 	})
 }
 
@@ -110,8 +110,9 @@ func (s *Server) handleCreateNginxSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
-	if !platformFeatures().Firewall {
-		req.AutoAllowFirewall = false
+	if req.AutoAllowFirewall && (!platformFeatures().Firewall || requireFirewallConfirmation && r.Header.Get("X-MSP-Confirm") != "firewall") {
+		writeError(w, 400, "当前无法执行或未确认防火墙联动")
+		return
 	}
 	site, fwRes, err := s.nginxMgr.CreateSiteWithResult(r.Context(), req)
 	if err != nil {
@@ -131,8 +132,9 @@ func (s *Server) handleUpdateNginxSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
-	if !platformFeatures().Firewall {
-		req.AutoAllowFirewall = false
+	if req.AutoAllowFirewall && (!platformFeatures().Firewall || requireFirewallConfirmation && r.Header.Get("X-MSP-Confirm") != "firewall") {
+		writeError(w, 400, "当前无法执行或未确认防火墙联动")
+		return
 	}
 	site, fwRes, err := s.nginxMgr.UpdateSiteWithResult(r.Context(), id, req)
 	if err != nil {

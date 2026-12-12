@@ -18,9 +18,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/ssh"
 
-	"win-server-panel/internal/auth"
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/pty"
+	"github.com/mohen-ink/MoServerPanel/internal/auth"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/pty"
 )
 
 type Status struct {

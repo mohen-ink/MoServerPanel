@@ -9,33 +9,32 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
-	"win-server-panel/internal/acme"
-	"win-server-panel/internal/auth"
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/firewall"
-	"win-server-panel/internal/nginx"
-	"win-server-panel/internal/rdp"
-	"win-server-panel/internal/security"
-	"win-server-panel/internal/sshserver"
-	"win-server-panel/internal/sysinfo"
-	"win-server-panel/internal/updater"
-	"win-server-panel/web"
+	"github.com/mohen-ink/MoServerPanel/internal/acme"
+	"github.com/mohen-ink/MoServerPanel/internal/auth"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/nginx"
+	"github.com/mohen-ink/MoServerPanel/internal/security"
+	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/updater"
+	"github.com/mohen-ink/MoServerPanel/web"
 )
 
 type Server struct {
-	version  string
-	store    *config.Store
-	authMgr  *auth.Manager
-	sys      *sysinfo.Collector
-	fwMgr    *firewall.Manager
-	nginxMgr *nginx.Manager
-	acmeMgr  *acme.Manager
-	sshMgr   *sshserver.Manager
-	secMgr   *security.Manager
-	rdpMgr   *rdp.Manager
-	updater  *updater.Manager
-	mux      *http.ServeMux
+	localLimiter *auth.RateLimiter
+	version      string
+	store        *config.Store
+	authMgr      *auth.Manager
+	sys          *sysinfo.Collector
+	fwMgr        *firewall.Manager
+	nginxMgr     *nginx.Manager
+	acmeMgr      *acme.Manager
+	PlatformServices
+	secMgr  *security.Manager
+	updater *updater.Manager
+	mux     *http.ServeMux
 }
 
 func NewServer(
@@ -46,24 +45,25 @@ func NewServer(
 	fwMgr *firewall.Manager,
 	nginxMgr *nginx.Manager,
 	acmeMgr *acme.Manager,
-	sshMgr *sshserver.Manager,
+	platform PlatformServices,
 	secMgr *security.Manager,
-	rdpMgr *rdp.Manager,
 	updaterMgr *updater.Manager,
 ) *Server {
 	s := &Server{
-		version:  version,
-		store:    store,
-		authMgr:  authMgr,
-		sys:      sys,
-		fwMgr:    fwMgr,
-		nginxMgr: nginxMgr,
-		acmeMgr:  acmeMgr,
-		sshMgr:   sshMgr,
-		secMgr:   secMgr,
-		rdpMgr:   rdpMgr,
-		updater:  updaterMgr,
-		mux:      http.NewServeMux(),
+		version:          version,
+		store:            store,
+		authMgr:          authMgr,
+		sys:              sys,
+		fwMgr:            fwMgr,
+		nginxMgr:         nginxMgr,
+		acmeMgr:          acmeMgr,
+		PlatformServices: platform,
+		secMgr:           secMgr,
+		updater:          updaterMgr,
+		mux:              http.NewServeMux(),
+	}
+	if requireSetupCode {
+		s.localLimiter = auth.NewRateLimiter(5, time.Minute, time.Minute)
 	}
 	s.registerRoutes()
 	return s
@@ -75,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/system/capabilities", s.handleCapabilities)
+	s.registerPlatformRoutes()
 	// Auth (public)
 	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	s.mux.HandleFunc("POST /api/auth/setup", s.handleAuthSetup)
@@ -103,19 +104,6 @@ func (s *Server) registerRoutes() {
 		s.mux.Handle("DELETE /api/security/events", s.requireAuth(http.HandlerFunc(s.handleClearSecurityEvents)))
 	}
 
-	// RDP Remote Desktop
-	if platformFeatures().RDP {
-		s.mux.Handle("GET /api/rdp/status", s.requireAuth(http.HandlerFunc(s.handleRDPStatus)))
-		s.mux.Handle("PUT /api/rdp/port", s.requireAuth(http.HandlerFunc(s.handleRDPChangePort)))
-		s.mux.Handle("POST /api/rdp/restart", s.requireAuth(http.HandlerFunc(s.handleRDPRestart)))
-		s.mux.Handle("POST /api/rdp/sessions/{id}/disconnect", s.requireAuth(http.HandlerFunc(s.handleRDPDisconnectSession)))
-		s.mux.Handle("POST /api/rdp/sessions/{id}/logoff", s.requireAuth(http.HandlerFunc(s.handleRDPLogoffSession)))
-		s.mux.Handle("GET /api/rdp/history", s.requireAuth(http.HandlerFunc(s.handleRDPHistory)))
-		s.mux.Handle("GET /api/rdp/accounts", s.requireAuth(http.HandlerFunc(s.handleRDPAccounts)))
-		s.mux.Handle("PUT /api/rdp/accounts/lockout-policy", s.requireAuth(http.HandlerFunc(s.handleRDPUpdateLockoutPolicy)))
-		s.mux.Handle("POST /api/rdp/accounts/unlock", s.requireAuth(http.HandlerFunc(s.handleRDPUnlockAccount)))
-	}
-
 	// Dashboard & Settings
 	s.mux.Handle("GET /api/dashboard", s.requireAuth(http.HandlerFunc(s.handleDashboard)))
 	s.mux.Handle("GET /api/settings", s.requireAuth(http.HandlerFunc(s.handleGetSettings)))
@@ -125,18 +113,33 @@ func (s *Server) registerRoutes() {
 	// Self-update (GitHub Releases)
 	s.mux.Handle("GET /api/update/check", s.requireAuth(http.HandlerFunc(s.handleUpdateCheck)))
 	s.mux.Handle("GET /api/update/status", s.requireAuth(http.HandlerFunc(s.handleUpdateStatus)))
-	s.mux.Handle("POST /api/update/apply", s.requireAuth(http.HandlerFunc(s.handleUpdateApply)))
+	if updater.CanApply() {
+		s.mux.Handle("POST /api/update/apply", s.requireAuth(http.HandlerFunc(s.handleUpdateApply)))
+	}
 
 	// Firewall
-	if platformFeatures().Firewall {
-		s.mux.Handle("GET /api/firewall/rules", s.requireAuth(http.HandlerFunc(s.handleListFirewallRules)))
-		s.mux.Handle("POST /api/firewall/rules", s.requireAuth(http.HandlerFunc(s.handleCreateFirewallRule)))
-		s.mux.Handle("PUT /api/firewall/rules/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateFirewallRule)))
-		s.mux.Handle("POST /api/firewall/rules/{id}/toggle", s.requireAuth(http.HandlerFunc(s.handleToggleFirewallRule)))
-		s.mux.Handle("DELETE /api/firewall/rules/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteFirewallRule)))
-		s.mux.Handle("GET /api/firewall/ports", s.requireAuth(http.HandlerFunc(s.handleListListeningPorts)))
-		s.mux.Handle("GET /api/firewall/system-rules", s.requireAuth(http.HandlerFunc(s.handleListSystemFirewallRules)))
+	registerFirewall := func(pattern string, handler http.HandlerFunc) {
+		s.mux.Handle(pattern, s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			features := platformFeatures()
+			if !features.Firewall {
+				writeError(w, 404, "当前系统没有可管理的防火墙")
+				return
+			}
+			if requireFirewallConfirmation && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-MSP-Confirm") != "firewall" {
+				writeError(w, 400, "请确认防火墙操作")
+				return
+			}
+			handler(w, r)
+		})))
 	}
+	registerFirewall("POST /api/nginx/sites/{id}/allow-firewall", s.handleAllowNginxSiteFirewall)
+	registerFirewall("GET /api/firewall/rules", s.handleListFirewallRules)
+	registerFirewall("POST /api/firewall/rules", s.handleCreateFirewallRule)
+	registerFirewall("PUT /api/firewall/rules/{id}", s.handleUpdateFirewallRule)
+	registerFirewall("POST /api/firewall/rules/{id}/toggle", s.handleToggleFirewallRule)
+	registerFirewall("DELETE /api/firewall/rules/{id}", s.handleDeleteFirewallRule)
+	registerFirewall("GET /api/firewall/ports", s.handleListListeningPorts)
+	registerFirewall("GET /api/firewall/system-rules", s.handleListSystemFirewallRules)
 
 	// Nginx
 	s.mux.Handle("GET /api/nginx/status", s.requireAuth(http.HandlerFunc(s.handleNginxStatus)))
@@ -152,7 +155,6 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("PUT /api/nginx/sites/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateNginxSite)))
 	s.mux.Handle("DELETE /api/nginx/sites/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteNginxSite)))
 	s.mux.Handle("GET /api/nginx/sites/{id}/preview", s.requireAuth(http.HandlerFunc(s.handlePreviewNginxSite)))
-	s.mux.Handle("POST /api/nginx/sites/{id}/allow-firewall", s.requireAuth(http.HandlerFunc(s.handleAllowNginxSiteFirewall)))
 
 	// Certificates & ACME & DNS Accounts
 	s.mux.Handle("GET /api/certs", s.requireAuth(http.HandlerFunc(s.handleListCerts)))
@@ -165,15 +167,6 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/dns-accounts", s.requireAuth(http.HandlerFunc(s.handleCreateDNSAccount)))
 	s.mux.Handle("PUT /api/dns-accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateDNSAccount)))
 	s.mux.Handle("DELETE /api/dns-accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteDNSAccount)))
-
-	// SSH
-	if platformFeatures().EmbeddedSSH {
-		s.mux.Handle("GET /api/ssh/status", s.requireAuth(http.HandlerFunc(s.handleSSHStatus)))
-		s.mux.Handle("PUT /api/ssh/config", s.requireAuth(http.HandlerFunc(s.handleSSHUpdateConfig)))
-		s.mux.Handle("POST /api/ssh/start", s.requireAuth(http.HandlerFunc(s.handleSSHStart)))
-		s.mux.Handle("POST /api/ssh/stop", s.requireAuth(http.HandlerFunc(s.handleSSHStop)))
-		s.mux.Handle("POST /api/ssh/sessions/{id}/kick", s.requireAuth(http.HandlerFunc(s.handleSSHKickSession)))
-	}
 
 	// Web Terminal
 	if platformFeatures().WebTerminal {

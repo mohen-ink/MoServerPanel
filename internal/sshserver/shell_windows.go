@@ -11,8 +11,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"win-server-panel/internal/platformproc"
-	"win-server-panel/internal/pty"
+	"github.com/mohen-ink/MoServerPanel/internal/platformproc"
+	"github.com/mohen-ink/MoServerPanel/internal/pty"
 )
 
 type execPayload struct {

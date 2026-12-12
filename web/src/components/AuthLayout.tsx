@@ -4,7 +4,7 @@ import { Globe, Server, Shield, TerminalSquare } from 'lucide-react';
 const features = [
   { icon: Shield, text: '防火墙端口可视化管理' },
   { icon: Globe, text: 'Nginx 反向代理与自动 SSL 证书' },
-  { icon: TerminalSquare, text: '内置 SSH/SFTP 与网页终端' },
+  { icon: TerminalSquare, text: '实时系统监控与服务管理' },
 ];
 
 export const AuthLayout: React.FC<{
@@ -36,10 +36,10 @@ export const AuthLayout: React.FC<{
         <h2 className="text-3xl font-semibold tracking-tight leading-tight text-white">
           轻量、安全的
           <br />
-          Windows 服务器管理面板
+          轻量级服务器管理面板
         </h2>
         <p className="text-sm text-zinc-400 mt-3 max-w-md leading-relaxed">
-          开箱即用的 Windows 服务器运维控制台，集成端口防火墙、反向代理与加密终端能力。
+          在 Windows 和 Linux 上原生运行，集中管理服务、网络与证书。
         </p>
 
         <div className="mt-8 space-y-3.5">

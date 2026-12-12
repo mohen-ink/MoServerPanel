@@ -5,7 +5,7 @@ package rdp
 import (
 	"testing"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 func TestRDPReadAndStatusReadOnly(t *testing.T) {

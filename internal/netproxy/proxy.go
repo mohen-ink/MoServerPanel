@@ -10,7 +10,7 @@ import (
 	"path"
 	"strings"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 // Validate normalizes and validates a ProxyConfig.

@@ -25,11 +25,12 @@ import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { FirewallPage } from './pages/FirewallPage';
 import { SecurityPage } from './pages/SecurityPage';
+import { LinuxSecurityPage } from './pages/LinuxSecurityPage';
 import { NginxPage } from './pages/NginxPage';
 import { CertsPage } from './pages/CertsPage';
 import { RdpPage } from './pages/RdpPage';
 import { SshPage } from './pages/SshPage';
-import { TerminalPage } from './pages/TerminalPage';
+const TerminalPage = React.lazy(() => import('./pages/TerminalPage').then(module => ({default: module.TerminalPage})));
 import { SettingsPage } from './pages/SettingsPage';
 import { cn, IconButton } from './components/UI';
 import { ThemeMode, useTheme } from './components/theme';
@@ -109,6 +110,7 @@ export default function App() {
   if (!auth.initialized) {
     return (
       <SetupPage
+        requireCode={auth.requireSetupCode}
         onDone={(username) =>
           setAuth({ ...auth, initialized: true, authenticated: true, username })
         }
@@ -133,9 +135,9 @@ export default function App() {
     ...group,
     items: group.items.filter((item) => {
       const features = capabilities?.features;
-      if (!features) return true;
+      if (!features) return item.key === 'dashboard';
       if (item.key === 'firewall') return features.firewall;
-      if (item.key === 'security') return features.securityAudit;
+      if (item.key === 'security') return features.securityAudit || features.intrusionProtection;
       if (item.key === 'nginx') return features.nginx;
       if (item.key === 'certs') return features.certificates;
       if (item.key === 'rdp') return features.rdp;
@@ -285,14 +287,14 @@ export default function App() {
         <main className="flex-1 overflow-y-auto">
           <div key={activeTab} className="animate-page mx-auto w-full max-w-[1400px] px-4 py-6 lg:px-8">
             {activeTab === 'dashboard' && <DashboardPage onNavigate={setTab} capabilities={capabilities} />}
-            {activeTab === 'firewall' && <FirewallPage />}
-            {activeTab === 'security' && <SecurityPage onNavigate={setTab} />}
-            {activeTab === 'nginx' && <NginxPage />}
+            {activeTab === 'firewall' && <FirewallPage capabilities={capabilities} />}
+            {activeTab === 'security' && (capabilities?.os === 'linux' ? <LinuxSecurityPage /> : <SecurityPage onNavigate={setTab} />)}
+            {activeTab === 'nginx' && <NginxPage linux={capabilities?.os === 'linux'} firewall={!!capabilities?.features.firewall} />}
             {activeTab === 'certs' && <CertsPage />}
             {activeTab === 'rdp' && <RdpPage onNavigate={setTab} />}
             {activeTab === 'ssh' && <SshPage />}
-            {activeTab === 'terminal' && <TerminalPage />}
-            {activeTab === 'settings' && <SettingsPage />}
+            {activeTab === 'terminal' && <React.Suspense fallback="正在加载终端…"><TerminalPage /></React.Suspense>}
+            {activeTab === 'settings' && <SettingsPage linux={capabilities?.os === 'linux'} selfUpdate={!!capabilities?.features.selfUpdate} />}
           </div>
         </main>
       </div>

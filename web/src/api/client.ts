@@ -1,4 +1,5 @@
 export interface AuthStatus {
+  requireSetupCode?: boolean;
   initialized: boolean;
   authenticated: boolean;
   username: string;
@@ -9,8 +10,14 @@ export interface PlatformCapabilities {
   os: string;
   arch: string;
   version: string;
+  firewallBackend?: string;
+  firewallActive: boolean;
+  intrusionBackend?: string;
   features: {
+    selfUpdate: boolean;
     firewall: boolean;
+    intrusionProtection: boolean;
+    fail2ban: boolean;
     rdp: boolean;
     embeddedSsh: boolean;
     webTerminal: boolean;
@@ -18,6 +25,25 @@ export interface PlatformCapabilities {
     certificates: boolean;
     securityAudit: boolean;
   };
+}
+
+export interface Fail2BanPolicy {
+  enabled: boolean;
+  port: number;
+  find: number;
+  retry: number;
+  ban: number;
+  ignore: string;
+}
+
+export interface Fail2BanStatus {
+  managed: boolean;
+  policy: Fail2BanPolicy;
+  installed: boolean;
+  active: boolean;
+  jails: string[];
+  jailItems: { name: string; bannedIps: string[] }[];
+  error?: string;
 }
 
 export interface DiskInfo {
@@ -36,6 +62,13 @@ export interface SystemOverview {
   uptime: number;
   isAdmin: boolean;
   cpuCores: number;
+  cpuModel: string;
+  memAvailable: number;
+  swapUsed: number;
+  swapTotal: number;
+  load1: number;
+  load5: number;
+  load15: number;
   cpuPercent: number;
   memTotal: number;
   memUsed: number;
@@ -452,11 +485,11 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'include',
+    ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers || {}),
     },
-    ...init,
   });
 
   const text = await res.text();
@@ -477,12 +510,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   capabilities: () => request<PlatformCapabilities>('/api/system/capabilities'),
+  fail2banStatus: () => request<Fail2BanStatus>('/api/system/fail2ban'),
+  unbanFail2BanIP: (jail: string, ip: string) => request<{ ok: boolean }>('/api/system/fail2ban/unban', {
+    method: 'POST',
+    body: JSON.stringify({ jail, ip, confirm: true }),
+  }),
+  saveJail: (policy: Fail2BanPolicy) => request<{ ok: boolean }>('/api/system/fail2ban/policy', {
+    method: 'PUT',
+    body: JSON.stringify({ policy, confirm: true }),
+  }),
   // Auth
   authStatus: () => request<AuthStatus>('/api/auth/status'),
-  setup: (username: string, password: string) =>
+  setup: (username: string, password: string, code?: string) =>
     request<{ ok: boolean; username: string }>('/api/auth/setup', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, code }),
     }),
   login: (username: string, password: string) =>
     request<{ ok: boolean; username: string }>('/api/auth/login', {
@@ -633,21 +675,24 @@ export const api = {
   listFirewallRules: () => request<{ items: FirewallRule[]; isAdmin: boolean }>('/api/firewall/rules'),
   createFirewallRule: (payload: Partial<FirewallRule>) =>
     request<FirewallRule>('/api/firewall/rules', {
+      headers: { 'X-MSP-Confirm': 'firewall', 'Content-Type': 'application/json' },
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   updateFirewallRule: (id: string, payload: Partial<FirewallRule>) =>
     request<FirewallRule>(`/api/firewall/rules/${id}`, {
+      headers: { 'X-MSP-Confirm': 'firewall', 'Content-Type': 'application/json' },
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
   toggleFirewallRule: (id: string, enabled: boolean) =>
     request<FirewallRule>(`/api/firewall/rules/${id}/toggle`, {
+      headers: { 'X-MSP-Confirm': 'firewall', 'Content-Type': 'application/json' },
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
   deleteFirewallRule: (id: string) =>
-    request<{ ok: boolean }>(`/api/firewall/rules/${id}`, { method: 'DELETE' }),
+    request<{ ok: boolean }>(`/api/firewall/rules/${id}`, { method: 'DELETE', headers: { 'X-MSP-Confirm': 'firewall' } }),
   listListeningPorts: () => request<{ items: ListeningPort[]; isAdmin: boolean }>('/api/firewall/ports'),
   listSystemFirewallRules: () => request<{ items: SystemFirewallRule[] }>('/api/firewall/system-rules'),
 
@@ -671,11 +716,13 @@ export const api = {
     request<{ items: ProxySite[]; status: NginxStatus; isAdmin?: boolean }>('/api/nginx/sites'),
   createNginxSite: (payload: ProxySiteInput) =>
     request<ProxySiteMutationResult>('/api/nginx/sites', {
+      headers: payload.autoAllowFirewall ? { 'X-MSP-Confirm': 'firewall' } : {},
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   updateNginxSite: (id: string, payload: ProxySiteInput) =>
     request<ProxySiteMutationResult>(`/api/nginx/sites/${id}`, {
+      headers: payload.autoAllowFirewall ? { 'X-MSP-Confirm': 'firewall' } : {},
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
@@ -684,7 +731,7 @@ export const api = {
   previewNginxSite: (id: string) =>
     request<{ config: string }>(`/api/nginx/sites/${id}/preview`),
   allowNginxSiteFirewall: (id: string) =>
-    request<SiteFirewallResult>(`/api/nginx/sites/${id}/allow-firewall`, { method: 'POST' }),
+    request<SiteFirewallResult>(`/api/nginx/sites/${id}/allow-firewall`, { method: 'POST', headers: { 'X-MSP-Confirm': 'firewall' } }),
 
   // Certificates & DNS Accounts
   listCerts: () => request<{ items: Certificate[] }>('/api/certs'),

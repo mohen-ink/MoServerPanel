@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"win-server-panel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
 )
 
 const (

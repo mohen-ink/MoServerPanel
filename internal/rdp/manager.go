@@ -18,10 +18,10 @@ import (
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/firewall"
-	"win-server-panel/internal/security"
-	"win-server-panel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/security"
+	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
 )
 
 const (

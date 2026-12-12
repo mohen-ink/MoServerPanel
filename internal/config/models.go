@@ -87,9 +87,9 @@ func DefaultSecurityConfig() SecurityConfig {
 			Enabled:            true,
 			FindTimeSeconds:    300,
 			MaxRetry:           5,
-			BanDurationSeconds: 0,
+			BanDurationSeconds: panelBanSeconds,
 			BlockScope:         "all",
-			FirewallSync:       true,
+			FirewallSync:       syncPanelBans,
 		},
 	}
 }
@@ -176,6 +176,7 @@ type Certificate struct {
 }
 
 type FirewallRule struct {
+	Backend       string    `json:"backend,omitempty"`
 	ID            string    `json:"id"`
 	WinRuleName   string    `json:"winRuleName"`
 	Name          string    `json:"name"`
@@ -199,7 +200,7 @@ func DefaultPanelConfig(jwtSecret string) PanelConfig {
 			TokenTTLHours: 24,
 		},
 		Nginx: NginxSettings{
-			AutoStart: true,
+			AutoStart: startNginx,
 		},
 		SSH: SSHConfig{
 			Enabled:      false,
@@ -207,8 +208,8 @@ func DefaultPanelConfig(jwtSecret string) PanelConfig {
 			ListenAddr:   defaultListenAddr(),
 			Port:         2222,
 			Username:     "admin",
-			DefaultShell: "powershell",
-			WorkDir:      `C:\ssh-tmp`,
+			DefaultShell: defaultShell,
+			WorkDir:      defaultWorkDir,
 			EnableSFTP:   true,
 		},
 		Proxy: ProxyConfig{

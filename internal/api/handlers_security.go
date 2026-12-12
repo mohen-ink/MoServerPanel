@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/firewall"
-	"win-server-panel/internal/security"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/security"
 )
 
 func (s *Server) handleSecurityOverview(w http.ResponseWriter, r *http.Request) {
@@ -128,18 +128,15 @@ func (s *Server) handleSecurityEnableFirewall(w http.ResponseWriter, r *http.Req
 			return
 		}
 
-		if s.sshMgr != nil {
-			sshSt := s.sshMgr.Status()
-			if sshSt.Running && sshSt.Port > 0 {
-				if err := ensurePortAllowed(
-					fmt.Sprintf("MoServerPanel-SSH-%d", sshSt.Port),
-					"TCP",
-					sshSt.Port,
-					"开启防火墙前自动放行面板内置 SSH/SFTP 端口",
-				); err != nil {
-					writeError(w, http.StatusBadRequest, fmt.Sprintf("自动放行 SSH 端口 %d 失败，已中止开启防火墙: %v", sshSt.Port, err))
-					return
-				}
+		if port := s.embeddedPort(); port > 0 {
+			if err := ensurePortAllowed(
+				fmt.Sprintf("MoServerPanel-SSH-%d", port),
+				"TCP",
+				port,
+				"开启防火墙前自动放行面板内置 SSH/SFTP 端口",
+			); err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("自动放行 SSH 端口 %d 失败，已中止开启防火墙: %v", port, err))
+				return
 			}
 		}
 	}

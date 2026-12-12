@@ -11,10 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"win-server-panel/internal/auth"
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/firewall"
-	"win-server-panel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/auth"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
 )
 
 const (
@@ -133,7 +132,7 @@ type Manager struct {
 
 func NewManager(store *config.Store, fw FirewallBackend, ports PortResolver) *Manager {
 	if fw == nil {
-		fw = NewCOMFirewallBackend()
+		fw = platformFirewall()
 	}
 	return &Manager{
 		store:       store,
@@ -156,7 +155,11 @@ func (m *Manager) now() time.Time {
 func (m *Manager) Start(ctx context.Context) {
 	// 1. Prune expired persisted bans and sync Windows Firewall on startup.
 	_ = m.PruneExpired(false)
-	if sysinfo.IsElevated() {
+	go m.expiryLoop(ctx)
+	if !nativeSync {
+		return
+	}
+	if CanSyncSecurityFirewall() {
 		if err := m.SyncFirewallNow(); err != nil {
 			log.Printf("[security] startup firewall sync warning: %v", err)
 		}
@@ -165,11 +168,7 @@ func (m *Manager) Start(ctx context.Context) {
 	// 2. Debounced firewall sync worker (batches rapid auto-bans into 1 fast COM call).
 	go m.syncLoop(ctx)
 
-	// 3. Periodic expiry reaper (checks every 10 seconds).
-	go m.expiryLoop(ctx)
-
-	// 4. Native Windows Event Log monitors (Security 4625 + RdpCoreTS 140).
-	go startPlatformMonitors(ctx, m)
+	go m.startEVTXMonitors(ctx)
 }
 
 func (m *Manager) syncLoop(ctx context.Context) {
@@ -199,7 +198,7 @@ func (m *Manager) syncLoop(ctx context.Context) {
 		case <-timerC:
 			timer = nil
 			timerC = nil
-			if sysinfo.IsElevated() {
+			if CanSyncSecurityFirewall() {
 				if err := m.SyncFirewallNow(); err != nil {
 					log.Printf("[security] firewall sync error: %v", err)
 				}
@@ -209,6 +208,9 @@ func (m *Manager) syncLoop(ctx context.Context) {
 }
 
 func (m *Manager) triggerFirewallSyncAsync() {
+	if !nativeSync {
+		return
+	}
 	select {
 	case m.syncCh <- struct{}{}:
 	default:
@@ -224,6 +226,14 @@ func (m *Manager) expiryLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			m.mu.Lock()
+			cutoff := m.now().Add(-7 * 24 * time.Hour)
+			for key, list := range m.attempts {
+				if len(list) == 0 || list[len(list)-1].ts.Before(cutoff) {
+					delete(m.attempts, key)
+				}
+			}
+			m.mu.Unlock()
 			if removed := m.PruneExpired(true); removed > 0 {
 				m.triggerFirewallSyncAsync()
 			}
@@ -580,6 +590,12 @@ func (m *Manager) RecordFailureAt(namespace, ipStr, username, source, detail str
 	m.mu.Lock()
 	cutoff := ts.Add(-findWindow)
 	prev := m.attempts[key]
+	if len(prev) == 0 && len(m.attempts) >= 8192 {
+		for candidate := range m.attempts {
+			delete(m.attempts, candidate)
+			break
+		}
+	}
 	valid := prev[:0]
 	for _, a := range prev {
 		if !a.ts.Before(cutoff) {
@@ -645,7 +661,7 @@ func (m *Manager) applyAutoBan(namespace, normIP, username string, failCount int
 		Username:   username,
 		Reason:     fmt.Sprintf("%s 连续失败 %d 次触发自动封禁", namespaceLabel(namespace), failCount),
 		Permanent:  permanent,
-		FirewallOn: policy.FirewallSync,
+		FirewallOn: policy.FirewallSync && (nativeSync || namespace != "panel"),
 		BannedAt:   now,
 		ExpiresAt:  expiresAt,
 	}
@@ -750,8 +766,10 @@ func (m *Manager) UnbanTarget(namespace, target string) error {
 			Detail:    "手动解封",
 			Source:    "manual",
 		})
-		if err := m.SyncFirewallNow(); err != nil && !errors.Is(err, firewall.ErrElevationRequired) {
-			log.Printf("[security] unban target firewall sync failed: %v", err)
+		if nativeSync {
+			if err := m.SyncFirewallNow(); err != nil && !errors.Is(err, firewall.ErrElevationRequired) {
+				log.Printf("[security] unban target firewall sync failed: %v", err)
+			}
 		}
 	}
 	return nil
@@ -953,6 +971,9 @@ func (m *Manager) UnbanByID(id string) error {
 		Source:    "manual",
 	})
 
+	if !nativeSync && removed.Namespace == "panel" {
+		return nil
+	}
 	if err := m.SyncFirewallNow(); err != nil && !errors.Is(err, firewall.ErrElevationRequired) {
 		log.Printf("[security] unban firewall sync failed: %v", err)
 	}
@@ -1154,6 +1175,16 @@ func (m *Manager) OnPortChanged(namespace string, newPort int) {
 
 func (m *Manager) PruneExpired(logUnban bool) int {
 	now := m.now()
+	needsPrune := false
+	for _, ban := range m.store.ListSecurityBans() {
+		if !isBanActive(ban, now) {
+			needsPrune = true
+			break
+		}
+	}
+	if !needsPrune {
+		return 0
+	}
 	var expired []config.SecurityBan
 
 	_ = m.store.SaveSecurityBans(func(list []config.SecurityBan) ([]config.SecurityBan, error) {
@@ -1368,7 +1399,7 @@ func (m *Manager) Overview(clientIP string) Overview {
 
 	return Overview{
 		Policy:         cfg,
-		IsAdmin:        sysinfo.IsElevated(),
+		IsAdmin:        CanSyncSecurityFirewall(),
 		ClientIP:       normClient,
 		RDPPort:        m.rdpPort(),
 		PanelPort:      m.PanelPort(),
@@ -1476,7 +1507,7 @@ func UnbanCLI(store *config.Store, target string, rdpPort int) (int, error) {
 		return 0, errors.New("请指定要解封的 IP/网段，或使用 all 清空全部封禁")
 	}
 
-	fw := NewCOMFirewallBackend()
+	fw := platformFirewall()
 	removed := 0
 
 	if strings.EqualFold(trimmed, "all") {
@@ -1486,7 +1517,7 @@ func UnbanCLI(store *config.Store, target string, rdpPort int) (int, error) {
 		}); err != nil {
 			return 0, err
 		}
-		if sysinfo.IsElevated() {
+		if CanSyncSecurityFirewall() {
 			if err := fw.SyncRules(nil); err != nil {
 				return removed, fmt.Errorf("持久化封禁已清空，但清理 Windows 防火墙规则失败: %w", err)
 			}
@@ -1512,7 +1543,7 @@ func UnbanCLI(store *config.Store, target string, rdpPort int) (int, error) {
 		return 0, err
 	}
 
-	if sysinfo.IsElevated() {
+	if CanSyncSecurityFirewall() {
 		now := time.Now()
 		var active []config.SecurityBan
 		for _, b := range store.ListSecurityBans() {

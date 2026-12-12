@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 type mockFirewallBackend struct {
@@ -319,7 +319,7 @@ func TestBuildFirewallSpecsChunkingAndDedup(t *testing.T) {
 }
 
 func TestCOMFirewallStatusReadOnly(t *testing.T) {
-	fw := NewCOMFirewallBackend()
+	fw := platformFirewall()
 	st := fw.Status()
 	t.Logf("COM Firewall status: svc=%s running=%v domain=%v private=%v public=%v active=%v activeOn=%v rules=%d",
 		st.ServiceStatus, st.ServiceRunning, st.DomainEnabled, st.PrivateEnabled, st.PublicEnabled,

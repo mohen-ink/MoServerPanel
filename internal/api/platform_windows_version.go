@@ -2,4 +2,9 @@
 
 package api
 
-func hostPlatform() (string, error) { return "Windows", nil }
+import "github.com/shirou/gopsutil/v4/host"
+
+func hostPlatform() (string, error) {
+	name, _, version, err := host.PlatformInformation()
+	return name + " " + version, err
+}

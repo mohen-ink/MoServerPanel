@@ -10,7 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"win-server-panel/internal/pty"
+	"github.com/mohen-ink/MoServerPanel/internal/pty"
 )
 
 var termUpgrader = websocket.Upgrader{

@@ -3,14 +3,26 @@ package api
 import (
 	"net/http"
 
-	"win-server-panel/internal/firewall"
-	"win-server-panel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/security"
 )
+
+func (s *Server) safeFirewallChange(w http.ResponseWriter, r *http.Request, protocol, source string, enabled bool) bool {
+	if !enabled || protocol != "IP" {
+		return true
+	}
+	address, _, ok := security.NormalizeIP(clientIP(r))
+	if !ok || security.TargetContainsIP(source, address) {
+		writeError(w, 400, "不能封禁当前管理连接来源")
+		return false
+	}
+	return true
+}
 
 func (s *Server) handleListFirewallRules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":   s.fwMgr.ListManagedRules(),
-		"isAdmin": sysinfo.IsElevated(),
+		"isAdmin": firewall.CanManageSystemFirewall(),
 	})
 }
 
@@ -18,6 +30,9 @@ func (s *Server) handleCreateFirewallRule(w http.ResponseWriter, r *http.Request
 	var req firewall.RuleInput
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	if !s.safeFirewallChange(w, r, req.Protocol, req.RemoteAddress, req.Enabled) {
 		return
 	}
 	rule, err := s.fwMgr.CreateRule(r.Context(), req)
@@ -35,6 +50,9 @@ func (s *Server) handleUpdateFirewallRule(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
+	if !s.safeFirewallChange(w, r, req.Protocol, req.RemoteAddress, req.Enabled) {
+		return
+	}
 	rule, err := s.fwMgr.UpdateRule(r.Context(), id, req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -50,6 +68,9 @@ func (s *Server) handleToggleFirewallRule(w http.ResponseWriter, r *http.Request
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	if existing, ok := s.store.GetFirewallRule(id); ok && !s.safeFirewallChange(w, r, existing.Protocol, existing.RemoteAddress, req.Enabled) {
 		return
 	}
 	rule, err := s.fwMgr.ToggleRule(r.Context(), id, req.Enabled)
@@ -77,7 +98,7 @@ func (s *Server) handleListListeningPorts(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":   ports,
-		"isAdmin": sysinfo.IsElevated(),
+		"isAdmin": firewall.CanManageSystemFirewall(),
 	})
 }
 

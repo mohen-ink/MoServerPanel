@@ -7,10 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 func hasEmbeddedNginx() bool { return true }
+
+const tempPaths = ""
+
+func managedProcess(pid int32, dir string) bool { return pid > 0 && dir != "" }
 func resolveNginxDir(store *config.Store, customPath string) string {
 	if strings.TrimSpace(customPath) != "" {
 		return config.ExpandLongPath(strings.TrimSpace(customPath))

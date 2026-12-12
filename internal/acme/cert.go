@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 type ParsedCertInfo struct {

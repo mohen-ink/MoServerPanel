@@ -3,10 +3,13 @@
 package nginx
 
 import (
+	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 func TestSystemNginxLifecycle(t *testing.T) {
@@ -30,5 +33,26 @@ func TestSystemNginxLifecycle(t *testing.T) {
 	defer manager.Stop()
 	if status := manager.Status(); !status.Running {
 		t.Fatalf("expected system nginx to be running: %+v", status)
+	}
+	input := SiteInput{Name: "rollback", Enabled: true, ListenPort: 18329, Upstream: "http://127.0.0.1:18330"}
+	site, err := manager.CreateSite(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(manager.ConfDir(), site.ID+".conf")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.CustomConfig = "invalid_msp_directive on;"
+	if _, err := manager.UpdateSite(site.ID, input); err == nil {
+		t.Fatal("invalid config accepted")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("config rollback failed", err)
+	}
+	if err := manager.Reload(); err != nil {
+		t.Fatal(err)
 	}
 }

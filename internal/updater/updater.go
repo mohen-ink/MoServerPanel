@@ -19,10 +19,10 @@ import (
 	"sync"
 	"time"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/netproxy"
-	"win-server-panel/internal/platformproc"
-	"win-server-panel/internal/service"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/netproxy"
+	"github.com/mohen-ink/MoServerPanel/internal/platformproc"
+	"github.com/mohen-ink/MoServerPanel/internal/service"
 )
 
 const (
@@ -145,6 +145,9 @@ func (m *Manager) ResetConnections() {
 
 // CleanupOldBinary removes the leftover "<exe>.old" binary created during a previous self-update.
 func CleanupOldBinary() {
+	if runtime.GOOS == "linux" {
+		return
+	}
 	exePath, err := currentExePath()
 	if err != nil {
 		return
@@ -278,6 +281,16 @@ func (m *Manager) StartAsyncUpdate() (Status, error) {
 			return
 		}
 
+		if delegateToService {
+			m.setStatus(func(status *Status) {
+				status.TargetVersion = rel.LatestVersion
+				status.Message = "正在通过受限服务下载、校验并更新…"
+			})
+			if err := delegateUpgrade(ctx, rel.LatestVersion); err != nil {
+				m.fail(err)
+			}
+			return
+		}
 		if err := m.downloadVerifyAndSwap(ctx, rel); err != nil {
 			m.fail(err)
 			return
@@ -317,11 +330,13 @@ func (m *Manager) downloadVerifyAndSwap(ctx context.Context, rel *CheckResult) e
 }
 
 func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *CheckResult, progressFn func(downloaded, total int64)) error {
+	if rel.ChecksumURL == "" || rel.AssetName != currentAssetName() {
+		return errors.New("缺少匹配当前平台的产物或 SHA256 校验文件，拒绝升级")
+	}
 	exePath, err := currentExePath()
 	if err != nil {
 		return fmt.Errorf("定位当前程序路径失败: %w", err)
 	}
-	newPath := exePath + ".new"
 	oldPath := exePath + ".old"
 
 	// 1. Download binary to <exe>.new
@@ -362,10 +377,12 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 		s.TotalBytes = total
 	})
 
-	outFile, err := os.OpenFile(newPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	outFile, err := os.CreateTemp(filepath.Dir(exePath), ".mo-server-panel-*.exe")
 	if err != nil {
-		return fmt.Errorf("创建临时文件 %s 失败（请检查程序目录写入权限）: %w", newPath, err)
+		return fmt.Errorf("创建临时文件失败（请检查程序目录写入权限）: %w", err)
 	}
+	newPath := outFile.Name()
+	defer os.Remove(newPath)
 
 	hasher := sha256.New()
 	buf := make([]byte, 64*1024)
@@ -404,7 +421,7 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 			break
 		}
 	}
-	closeErr := outFile.Close()
+	closeErr := errors.Join(outFile.Sync(), outFile.Close())
 	if copyErr != nil {
 		_ = os.Remove(newPath)
 		return fmt.Errorf("下载写入中断: %w", copyErr)
@@ -444,6 +461,9 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 		}
 	}
 
+	if err := os.Chmod(newPath, 0755); err != nil {
+		return err
+	}
 	// Smoke-test the downloaded executable via `<newPath> version`
 	m.setStatus(func(s *Status) {
 		s.Message = "正在验证新版本可执行文件..."
@@ -453,7 +473,7 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 	checkCmd := exec.CommandContext(verCtx, newPath, "version")
 	platformproc.Configure(checkCmd)
 	out, err := checkCmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "MoServerPanel") {
+	if err != nil || strings.TrimSpace(string(out)) != "MoServerPanel v"+rel.LatestVersion {
 		_ = os.Remove(newPath)
 		return fmt.Errorf("新版本程序自检失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
@@ -464,6 +484,15 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 		s.Message = "正在替换可执行文件..."
 	})
 
+	if runtime.GOOS == "linux" {
+		if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Link(exePath, oldPath); err != nil {
+			return fmt.Errorf("创建升级备份失败: %w", err)
+		}
+		return os.Rename(newPath, exePath)
+	}
 	_ = os.Remove(oldPath)
 	if err := os.Rename(exePath, oldPath); err != nil {
 		_ = os.Remove(newPath)
@@ -481,21 +510,6 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 }
 
 func (m *Manager) triggerRestart(targetVersion string) error {
-	if runtime.GOOS == "linux" {
-		m.setStatus(func(s *Status) {
-			s.State = StateRestarting
-			s.RestartMode = "service"
-			s.Message = fmt.Sprintf("已更新到 v%s，正在重启 systemd 服务...", targetVersion)
-		})
-		if service.IsWindowsService() {
-			cmd := exec.Command("systemctl", "restart", "mo-server-panel.service")
-			if err := cmd.Start(); err != nil {
-				return fmt.Errorf("重启 systemd 服务失败: %w", err)
-			}
-			return nil
-		}
-		return errors.New("Linux 前台运行模式更新完成，请手动重启面板进程")
-	}
 	if service.IsWindowsService() {
 		m.setStatus(func(s *Status) {
 			s.State = StateRestarting

@@ -122,7 +122,7 @@ function splitLastDomainSegment(text: string): { prefix: string; currentToken: s
   return { prefix: match[1], currentToken: match[2].trim() };
 }
 
-export const NginxPage: React.FC = () => {
+export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ linux, firewall }) => {
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
   const [status, setStatus] = useState<NginxStatus | null>(null);
@@ -163,14 +163,14 @@ export const NginxPage: React.FC = () => {
         api.listNginxSites(),
         api.listCerts(),
         api.listDNSAccounts(),
-        api.listFirewallRules(),
+        firewall ? api.listFirewallRules() : { items: [], isAdmin: false },
       ]);
       setSites(sRes.items || []);
       setStatus(sRes.status);
       setCerts(cRes.items || []);
       setDnsAccounts(dRes.items || []);
       setFwRules(fwRes.items || []);
-      setIsAdmin(sRes.isAdmin ?? fwRes.isAdmin ?? true);
+      setIsAdmin(firewall && fwRes.isAdmin);
     } catch (err: any) {
       showToast('error', err.message);
     }
@@ -322,7 +322,7 @@ export const NginxPage: React.FC = () => {
     setShowAllCertDomains(false);
     setForm({
       ...defaultSiteForm,
-      autoAllowFirewall: isAdmin,
+      autoAllowFirewall: !linux && isAdmin,
     });
     setModalOpen(true);
   };
@@ -345,7 +345,7 @@ export const NginxPage: React.FC = () => {
       realIpHeaders: s.realIpHeaders,
       clientMaxBodySize: s.clientMaxBodySize || '50m',
       customConfig: s.customConfig || '',
-      autoAllowFirewall: isAdmin,
+      autoAllowFirewall: !linux && isAdmin,
     });
     setModalOpen(true);
   };
@@ -521,6 +521,7 @@ export const NginxPage: React.FC = () => {
   };
 
   const handleQuickAllowPort80ForAcme = async () => {
+    if (linux && !await confirmDialog({title: '确认创建 TCP 80 入站允许规则？', description: '这条规则将在证书签发后继续保留。'})) return;
     setAllowingPort80(true);
     try {
       await api.createFirewallRule({
@@ -590,8 +591,9 @@ export const NginxPage: React.FC = () => {
 
   const handleSaveSite = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     const shouldAutoAllow = isAdmin && form.autoAllowFirewall && formMissingPorts.length > 0;
+    if (linux && shouldAutoAllow && !await confirmDialog({title: '保存并创建入站规则？', description: `允许 TCP ${formMissingPorts.join(', ')}，仅创建面板规则。`})) return;
+    setSaving(true);
     const payload = {
       name: form.name.trim(),
       enabled: form.enabled,
@@ -668,6 +670,7 @@ export const NginxPage: React.FC = () => {
   };
 
   const handleQuickAllowPort = async (s: ProxySite) => {
+    if (linux && !await confirmDialog({title: '创建防火墙允许规则', description: `为 ${s.name} 放行缺失的 TCP 端口？系统其他规则仍然生效。`})) return;
     setAllowingSiteId(s.id);
     try {
       const res = await api.allowNginxSiteFirewall(s.id);
@@ -717,7 +720,7 @@ export const NginxPage: React.FC = () => {
     <div>
       <PageHeader
         title="Nginx 反向代理"
-        description={`内嵌托管 ${status?.version || 'Nginx'} · 配置修改自动校验并在失败时回滚`}
+        description={`${linux ? '系统二进制 · 独立实例' : '内嵌托管'} ${status?.version || 'Nginx'} · 配置修改自动校验并在失败时回滚`}
         actions={
           <Button variant="primary" icon={Plus} onClick={openCreate}>
             新建反代站点
@@ -727,6 +730,7 @@ export const NginxPage: React.FC = () => {
 
       <div className="space-y-4">
         {/* Nginx Service Control Bar */}
+        {linux && status && !status.installed && <Alert tone="warning" title="未检测到系统 Nginx">在服务器本机运行 <code>sudo apt install nginx</code>，确认安装后再启动面板实例。发行版服务可能占用端口，面板不会替你停止它。</Alert>}
         <Card bodyClassName="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-4">
             <StatusBadge active={!!status?.running} />
@@ -852,9 +856,9 @@ export const NginxPage: React.FC = () => {
                             :{s.listenPort}
                             {s.ssl && s.forceHttps && s.listenPort === 443 ? ' + :80' : ''}
                           </span>
-                          {fwAllowed ? (
+                          {!firewall ? null : fwAllowed ? (
                             <Badge tone="success" icon={ShieldCheck}>
-                              已放行
+                              {linux ? '已配置允许规则' : '已放行'}
                             </Badge>
                           ) : (
                             <Badge tone="warning" icon={ShieldAlert}>
@@ -884,7 +888,7 @@ export const NginxPage: React.FC = () => {
                       </Td>
                       <Td align="right" className="whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1">
-                          {fwAllowed ? (
+                          {!firewall ? null : fwAllowed ? (
                             <IconButton
                               icon={ShieldCheck}
                               size="sm"
@@ -1319,11 +1323,11 @@ export const NginxPage: React.FC = () => {
           </div>
 
           {/* Firewall Port Linkage Section */}
-          <div className="p-4 rounded-lg bg-surface-2/50 border border-line space-y-3">
+          {firewall && <div className="p-4 rounded-lg bg-surface-2/50 border border-line space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[13px] font-medium text-fg">
                 <Shield className="w-4 h-4 text-brand shrink-0" />
-                <span>Windows 防火墙端口联动</span>
+                <span>系统防火墙端口联动</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {formRequiredPorts.map((p) => {
@@ -1359,16 +1363,16 @@ export const NginxPage: React.FC = () => {
                   disabled={!isAdmin}
                   onChange={(v) => setForm({ ...form, autoAllowFirewall: v })}
                   label={`保存站点时自动放行未开放的端口（TCP ${formMissingPorts.join(', ')}）`}
-                  description="将在 Windows 防火墙创建入站 TCP 放行规则；已放行的端口会自动跳过，不会重复创建。"
+                  description="将在当前防火墙创建入站 TCP 允许规则，不覆盖其他系统策略。"
                 />
                 {!isAdmin && (
                   <Alert tone="warning" title="需要管理员权限">
-                    当前面板未以管理员权限运行，无法自动修改 Windows 防火墙，请在管理员模式下运行后放行端口。
+                    当前面板没有防火墙管理权限。
                   </Alert>
                 )}
               </div>
             )}
-          </div>
+          </div>}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-lg border border-line p-3">
@@ -1519,7 +1523,7 @@ export const NginxPage: React.FC = () => {
               </div>
             )}
 
-            {quickAcmeForm.challengeMode === 'http01' && !port80Allowed && (
+            {firewall && quickAcmeForm.challengeMode === 'http01' && !port80Allowed && (
               <div className="md:col-span-2">
                 <Alert
                   tone="warning"

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 func TestRenderSiteConfig(t *testing.T) {

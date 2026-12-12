@@ -5,19 +5,22 @@
 ## [Unreleased]
 
 ### Added
-- Linux amd64/arm64 平台构建基础、systemd 服务管理与 Linux 本机 PTY 网页终端。
+- Linux amd64/arm64 构建、systemd 生命周期、按需 Unix socket 控制服务和本机一次性初始化码。
+- Linux UFW、firewalld、nftables 和 iptables 后端，复用端口规则界面并支持独立 IP 封禁。
+- 可选 fail2ban 服务、jail 与封禁查看、面板专属策略/白名单和解封；其他 jail 只读，不改系统 SSH。
 - `/api/system/capabilities` 平台能力接口，前端菜单及 Windows 专属 API 按平台能力隔离。
 - Linux 默认仅监听 `127.0.0.1`，默认数据目录为 `/var/lib/mo-server-panel`，并提供安装/卸载脚本。
 - Linux 系统指标中的 Swap 与 Load Average，并为受管 Nginx 配置加入原子写入及变更前备份。
 
 ### Changed
 - Windows/Linux 专属系统调用按 Go 平台文件隔离；更新检查按当前操作系统和架构选择发布附件。
-- 多平台构建脚本及 Linux CI 测试工作流。
+- Go module 统一为 `github.com/mohen-ink/MoServerPanel`；Linux 构建排除内置 SSH/SFTP 和 RDP。按需加载网页终端，缓存监控采样。
+- 多平台构建复用一次前端产物，增加 Linux 安装脚本及校验文件、Ubuntu 和 Debian CI，测试通过后才允许标签发布。
+- Linux 更新校验架构、SHA256 和程序版本，支持 systemd 受限升级和失败回滚。证书续期部署失败时恢复旧文件。
 
 ### Limitations
-- Linux 第一阶段暂不提供 Windows 防火墙、RDP、Fail2Ban 原生封禁、内置 SSH/SFTP 与账户安全审计能力；Linux 依赖系统 OpenSSH。
-- Linux Nginx/SSL 管理尚未在 Debian/Ubuntu 目标机实测；系统 Nginx 安装交互、systemd Nginx 生命周期联动、配置回滚故障注入和证书部署权限仍需实机验证。
-- Linux 自动更新的二进制替换/服务重启流程尚未适配完成；Linux 更新接口应视为不可用，使用安装脚本升级。
+- Linux 使用系统 OpenSSH，不提供 RDP、内置 SSH/SFTP、网页终端或 Windows 账户审计；不接管系统 nginx.service。
+- Debian/Ubuntu、ARM64 原生运行、系统防火墙和 fail2ban 联动、证书签发、升级恢复和资源目标仍待实测。交叉编译和 CI 配置不代表已通过验收。
 
 ## [0.1.8] - 2026-12-06
 

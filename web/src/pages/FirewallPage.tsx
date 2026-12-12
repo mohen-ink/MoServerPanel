@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { api, FirewallRule, ListeningPort, SystemFirewallRule } from '../api/client';
+import { api, FirewallRule, ListeningPort, PlatformCapabilities, SystemFirewallRule } from '../api/client';
 import {
   AdminBanner,
   Badge,
@@ -48,7 +48,7 @@ const emptyForm = {
   remark: '',
 };
 
-export const FirewallPage: React.FC = () => {
+export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null }> = ({ capabilities }) => {
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
   const [subTab, setSubTab] = useState<'managed' | 'ports' | 'system'>('managed');
@@ -63,6 +63,11 @@ export const FirewallPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState({ ...emptyForm });
   const [submitting, setSubmitting] = useState(false);
+  const linux = capabilities?.os === 'linux';
+  const ipBlock = linux && form.protocol === 'IP';
+  const backendLabel = linux
+    ? capabilities.firewallBackend || 'Linux 防火墙'
+    : 'Windows Defender 防火墙';
 
   const loadManaged = async () => {
     setLoading(true);
@@ -130,6 +135,7 @@ export const FirewallPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (linux && !await confirmDialog({ title: '确认修改入站规则', description: `${form.protocol} ${form.port} · ${form.remoteAddress || 'Any'} · ${form.action}。请确认不会阻断 SSH 和面板连接。`, danger: true })) return;
     setSubmitting(true);
     try {
       if (editingId) {
@@ -137,7 +143,7 @@ export const FirewallPage: React.FC = () => {
         showToast('success', '防火墙规则已更新');
       } else {
         await api.createFirewallRule(form);
-        showToast('success', '防火墙规则已创建并生效');
+        showToast('success', '防火墙规则已创建');
       }
       setModalOpen(false);
       loadManaged();
@@ -150,6 +156,7 @@ export const FirewallPage: React.FC = () => {
   };
 
   const handleToggle = async (r: FirewallRule) => {
+    if (linux && !await confirmDialog({ title: `确认${r.enabled ? '禁用' : '启用'} ${r.name}？`, description: '请确认不会阻断 SSH 和面板连接。', danger: true })) return;
     try {
       await api.toggleFirewallRule(r.id, !r.enabled);
       showToast('success', !r.enabled ? '规则已启用' : '规则已禁用');
@@ -190,7 +197,7 @@ export const FirewallPage: React.FC = () => {
   return (
     <div>
       <PageHeader
-        title="端口通行（Windows 防火墙）"
+        title={`端口通行（${backendLabel}）`}
         description="可视化管理入站放行/拦截规则、查看本机监听端口与系统规则"
         actions={
           <>
@@ -208,6 +215,7 @@ export const FirewallPage: React.FC = () => {
               <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
               刷新
             </Button>
+            {linux && <Button icon={Shield} onClick={() => openCreate({protocol:'IP',port:'*',action:'Block',remoteAddress:''})}>封禁 IP</Button>}
             <Button variant="primary" icon={Plus} onClick={() => openCreate()}>
               添加端口规则
             </Button>
@@ -216,7 +224,8 @@ export const FirewallPage: React.FC = () => {
       />
 
       <div className="space-y-4">
-        <AdminBanner isAdmin={isAdmin} />
+        {!linux && <AdminBanner isAdmin={isAdmin} />}
+        {linux && <Card><div className="text-sm text-fg-2">当前后端：{backendLabel}。仅编辑本面板创建的规则。允许规则不代表端口公网可达，仍受其他链、默认策略和云安全组限制。{['ufw','firewalld'].includes(backendLabel) && ' 此后端请分条填写协议、端口段和来源。'}</div></Card>}
 
         <Tabs
           value={subTab}
@@ -224,7 +233,7 @@ export const FirewallPage: React.FC = () => {
           items={[
             { key: 'managed', label: '面板管理规则', icon: Shield, count: rules.length },
             { key: 'ports', label: '本机监听端口与进程', icon: Radio },
-            { key: 'system', label: '系统全部入站规则', icon: ShieldCheck },
+            { key: 'system', label: linux ? '后端规则快照' : '系统全部入站规则', icon: ShieldCheck },
           ]}
         />
 
@@ -266,7 +275,7 @@ export const FirewallPage: React.FC = () => {
                         <Badge tone="neutral">{r.protocol}</Badge>
                       </Td>
                       <Td className="font-mono text-[12.5px] font-semibold tabular-nums">
-                        {r.port}
+                        {r.protocol === 'IP' ? '全部' : r.port}
                       </Td>
                       <Td>
                         {r.action === 'Allow' ? (
@@ -414,7 +423,7 @@ export const FirewallPage: React.FC = () => {
 
             <Card noPadding>
               {loading ? (
-                <Loading text="正在读取 Windows 防火墙系统规则..." />
+                <Loading text={`正在读取${backendLabel}规则...`} />
               ) : filteredSys.length === 0 ? (
                 <EmptyState
                   icon={ShieldCheck}
@@ -434,8 +443,8 @@ export const FirewallPage: React.FC = () => {
                     </tr>
                   </THead>
                   <TBody>
-                    {filteredSys.slice(0, 300).map((r) => (
-                      <Tr key={r.name}>
+                    {filteredSys.slice(0, 300).map((r,index) => (
+                      <Tr key={`${r.name}-${index}`}>
                         <Td>
                           <div className="flex items-center gap-2">
                             <span className="text-fg">{r.displayName || r.name}</span>
@@ -474,7 +483,7 @@ export const FirewallPage: React.FC = () => {
       {/* Create / Edit Modal */}
       <Modal
         open={modalOpen}
-        title={editingId ? '编辑端口规则' : '添加端口通行规则'}
+        title={ipBlock ? '手动封禁 IP · 全部协议和端口' : editingId ? '编辑端口规则' : '添加端口通行规则'}
         onClose={() => setModalOpen(false)}
       >
         <form onSubmit={handleSave} className="space-y-4">
@@ -487,14 +496,14 @@ export const FirewallPage: React.FC = () => {
               />
             </Field>
 
-            <Field label="协议">
+            {!ipBlock && <><Field label="协议">
               <Select
                 value={form.protocol}
                 onChange={(e) => setForm({ ...form, protocol: e.target.value })}
               >
                 <option value="TCP">TCP</option>
                 <option value="UDP">UDP</option>
-                <option value="Any">TCP + UDP</option>
+                {!['ufw','firewalld'].includes(backendLabel) && <option value="Any">TCP + UDP</option>}
               </Select>
             </Field>
 
@@ -516,17 +525,18 @@ export const FirewallPage: React.FC = () => {
                 onChange={(e) => setForm({ ...form, port: e.target.value })}
                 placeholder="示例：80、443、8000-8010 或 80,443"
               />
-            </Field>
+            </Field></>}
 
             <Field
-              label="允许的来源 IP / CIDR（留空或 Any 表示全部）"
+              label={ipBlock ? '来源 IP / CIDR · 长期生效，直到禁用或删除' : '来源 IP / CIDR（留空或 Any 表示全部）'}
               className="md:col-span-2"
             >
               <Input
                 mono
                 value={form.remoteAddress}
+                required={ipBlock}
                 onChange={(e) => setForm({ ...form, remoteAddress: e.target.value })}
-                placeholder="Any 或 192.168.1.0/24, 1.2.3.4"
+                placeholder={ipBlock ? '192.0.2.10 或 192.0.2.0/24' : 'Any 或 192.168.1.0/24, 1.2.3.4'}
               />
             </Field>
 

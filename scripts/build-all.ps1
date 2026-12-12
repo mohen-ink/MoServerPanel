@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.1.9-dev",
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9a-zA-Z.-]+)?$')][string]$Version = "0.1.9-dev",
     [string]$OutputDir = "$PSScriptRoot\..\release",
     [switch]$SkipFrontend
 )
@@ -40,12 +40,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Linux $arch build failed" }
     }
 
-    $assets = @("mo-server-panel.exe", "mo-server-panel-linux-amd64", "mo-server-panel-linux-arm64")
+    $assets = @("mo-server-panel.exe", "mo-server-panel-linux-amd64", "mo-server-panel-linux-arm64", "install-linux.sh", "uninstall-linux.sh")
+    foreach ($script in @("install-linux.sh", "uninstall-linux.sh")) {
+        $content = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $script)).Replace("`r`n", "`n")
+        [IO.File]::WriteAllText((Join-Path $output $script), $content, [Text.UTF8Encoding]::new($false))
+    }
     $lines = foreach ($asset in $assets) {
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $output $asset)).Hash.ToLowerInvariant()
         "$hash  $asset"
     }
-    Set-Content -LiteralPath (Join-Path $output "SHA256SUMS.txt") -Value $lines -Encoding ascii
+    [IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
     Write-Host "Built Windows amd64, Linux amd64, and Linux arm64 assets in $output"
 } finally {
     Remove-Item Env:GOOS -ErrorAction SilentlyContinue

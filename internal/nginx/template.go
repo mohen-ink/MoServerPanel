@@ -7,7 +7,7 @@ import (
 	"strings"
 	"text/template"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 const masterConfTemplate = `# Managed by MoServerPanel - DO NOT EDIT MANUALLY
@@ -21,6 +21,7 @@ events {
 }
 
 http {
+    {{ .TempPaths }}
     include       {{ .MimeTypes }};
     default_type  application/octet-stream;
 
@@ -153,9 +154,11 @@ type siteTemplateData struct {
 func RenderMasterConfig() string {
 	tmpl, _ := template.New("master").Parse(masterConfTemplate)
 	var out bytes.Buffer
-	_ = tmpl.Execute(&out, struct{ MimeTypes string }{MimeTypes: mimeTypesPath()})
+	_ = tmpl.Execute(&out, struct{ MimeTypes, TempPaths string }{MimeTypes: mimeTypesPath(), TempPaths: tempPaths})
 	return out.String()
 }
+
+func nginxPath(path string) string { return strings.ReplaceAll(filepath.ToSlash(path), `\`, "/") }
 
 func RenderSiteConfig(site config.ProxySite, cert *config.Certificate, acmeWebroot string) (string, error) {
 	serverName := "_"
@@ -189,7 +192,7 @@ func RenderSiteConfig(site config.ProxySite, cert *config.Certificate, acmeWebro
 		Port80Redirect:   port80Redirect,
 		SamePortRedirect: samePortRedirect,
 		MaxBodySize:      maxBody,
-		ACMEWebroot:      filepath.ToSlash(acmeWebroot),
+		ACMEWebroot:      nginxPath(acmeWebroot),
 		CustomConfig:     indentLines(strings.TrimSpace(site.CustomConfig), "    "),
 	}
 
@@ -197,8 +200,8 @@ func RenderSiteConfig(site config.ProxySite, cert *config.Certificate, acmeWebro
 		if cert == nil {
 			return "", fmt.Errorf("站点启用了 HTTPS，但未找到关联证书 (%s)", site.CertID)
 		}
-		data.CertPath = filepath.ToSlash(cert.CertPath)
-		data.KeyPath = filepath.ToSlash(cert.KeyPath)
+		data.CertPath = nginxPath(cert.CertPath)
+		data.KeyPath = nginxPath(cert.KeyPath)
 	}
 
 	var buf bytes.Buffer
@@ -212,7 +215,7 @@ func RenderACMETempConfig(domains []string, acmeWebroot string) (string, error) 
 	var buf bytes.Buffer
 	err := parsedAcmeTmpl.Execute(&buf, map[string]string{
 		"ServerName":  strings.Join(domains, " "),
-		"ACMEWebroot": filepath.ToSlash(acmeWebroot),
+		"ACMEWebroot": nginxPath(acmeWebroot),
 	})
 	if err != nil {
 		return "", err

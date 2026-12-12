@@ -1,4 +1,4 @@
-module win-server-panel
+module github.com/mohen-ink/MoServerPanel
 
 go 1.26.0
 

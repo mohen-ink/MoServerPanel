@@ -33,7 +33,7 @@ import {
   useToast,
 } from '../components/UI';
 
-export const SettingsPage: React.FC = () => {
+export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = ({ linux, selfUpdate }) => {
   const { showToast } = useToast();
   const confirm = useConfirm();
   const [settings, setSettings] = useState<SettingsData | null>(null);
@@ -112,6 +112,7 @@ export const SettingsPage: React.FC = () => {
       try {
         const st = await api.updateStatus();
         setUpdateStatus(st);
+        if (linux && st.state === 'idle') { startReconnectWatch(updateCheck?.latestVersion); return; }
         if (st.state === 'restarting') {
           startReconnectWatch(st.targetVersion);
         } else if (st.state === 'done') {
@@ -291,7 +292,7 @@ export const SettingsPage: React.FC = () => {
                     {settings.isAdmin ? '是 (Elevated)' : '否 (普通权限)'}
                   </dd>
 
-                  <dt className="text-fg-3">Windows 服务状态</dt>
+                  <dt className="text-fg-3">{linux ? 'systemd 状态' : 'Windows 服务状态'}</dt>
                   <dd className="text-fg font-mono">{settings.serviceStatus}</dd>
                 </dl>
               )}
@@ -334,7 +335,7 @@ export const SettingsPage: React.FC = () => {
               <div className="text-xs text-fg-3 pt-1">
                 如忘记密码，可在服务器本地运行：
                 <code className="block mt-1.5 px-2.5 py-1.5 rounded-md bg-surface-2 border border-line text-fg font-mono">
-                  mo-server-panel.exe reset-password --password 新密码
+                  {linux ? 'sudo -u mo-server-panel /usr/local/bin/mo-server-panel' : 'mo-server-panel.exe'} reset-password --password 新密码
                 </code>
               </div>
             </form>
@@ -354,8 +355,8 @@ export const SettingsPage: React.FC = () => {
                   value={proxyMode}
                   onChange={(e) => setProxyMode(e.target.value as 'auto' | 'custom' | 'direct')}
                 >
-                  <option value="auto">自动（环境变量 + Windows 系统代理）</option>
-                  <option value="custom">手动指定代理地址（Windows 服务模式推荐）</option>
+                  <option value="auto">{linux ? '自动（环境变量）' : '自动（环境变量 + Windows 系统代理）'}</option>
+                  <option value="custom">手动指定代理地址（服务模式推荐）</option>
                   <option value="direct">直连（不使用代理）</option>
                 </Select>
               </Field>
@@ -386,7 +387,7 @@ export const SettingsPage: React.FC = () => {
                   </span>
                 ) : (
                   <span>
-                    当前未检测到系统代理（以 Windows 服务运行时无法读取桌面用户的系统代理，建议使用「手动指定代理地址」）。
+                    当前未检测到系统代理。服务模式下建议使用「手动指定代理地址」。
                   </span>
                 )}
               </div>
@@ -444,7 +445,7 @@ export const SettingsPage: React.FC = () => {
                 )}
               </div>
 
-              {updateCheck?.hasUpdate && (
+              {updateCheck?.hasUpdate && selfUpdate && updateCheck.hasChecksum && updateCheck.assetName && (
                 <Button
                   size="sm"
                   variant="primary"
@@ -524,7 +525,8 @@ export const SettingsPage: React.FC = () => {
               </div>
             )}
 
-            {!updateCheck && !isUpdating && (
+            {linux && <p className="text-xs text-fg-2">{selfUpdate && '受限更新服务直接访问 GitHub。'}也可在服务器本机执行 <code>sudo /usr/local/bin/mo-server-panel update</code> 校验并升级。</p>}
+            {!linux && !updateCheck && !isUpdating && (
               <div className="flex items-center gap-2 text-xs text-fg-3">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>

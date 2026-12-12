@@ -69,7 +69,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabi
 
   useEffect(() => {
     load();
-    const timer = setInterval(() => load(true), 5000);
+    const timer = setInterval(() => { if (!document.hidden) void load(true); }, 5000);
     return () => clearInterval(timer);
   }, []);
 
@@ -101,7 +101,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabi
         }
       />
 
-      {!system.isAdmin && (
+      {capabilities?.os === 'windows' && !system.isAdmin && (
         <div className="mb-6">
           <AdminBanner isAdmin={system.isAdmin} />
         </div>
@@ -158,7 +158,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabi
           className="xl:col-span-2"
           bodyClassName="grid grid-cols-1 sm:grid-cols-2 gap-3"
         >
-          {(!features || features.firewall) && <button
+          {features?.firewall && <button
             type="button"
             onClick={() => onNavigate('firewall')}
             className="group text-left rounded-lg border border-line p-4 hover:border-brand/40 hover:bg-surface-2/50 transition cursor-pointer"
@@ -187,7 +187,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabi
             </div>
           </button>}
 
-          {(!features || features.embeddedSsh) && <button
+          {features?.nginx && <button
             type="button"
             onClick={() => onNavigate('nginx')}
             className="group text-left rounded-lg border border-line p-4 hover:border-brand/40 hover:bg-surface-2/50 transition cursor-pointer"
@@ -211,7 +211,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabi
               <ChevronRight className="w-4 h-4 text-fg-3 opacity-0 group-hover:opacity-100 transition shrink-0" />
             </div>
             <div className="text-xs text-fg-3 mt-1.5 truncate">
-              {nginx.version || '内嵌 Nginx 就绪'}
+              {nginx.version || (nginx.installed ? 'Nginx 就绪' : '未检测到 Nginx')}
             </div>
           </button>}
 
@@ -246,7 +246,7 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabi
             </div>
           </button>
 
-          <button
+          {features?.embeddedSsh && <button
             type="button"
             onClick={() => onNavigate('ssh')}
             className="group text-left rounded-lg border border-line p-4 hover:border-brand/40 hover:bg-surface-2/50 transition cursor-pointer"
@@ -269,9 +269,9 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabi
               </div>
               <ChevronRight className="w-4 h-4 text-fg-3 opacity-0 group-hover:opacity-100 transition shrink-0" />
             </div>
-          </button>
+          </button>}
 
-          {(!features || features.securityAudit) && security && (
+          {features?.securityAudit && security && (
             <button
               type="button"
               onClick={() => onNavigate('security')}
@@ -336,7 +336,11 @@ export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabi
             <dt className="text-fg-3">运行时长</dt>
             <dd className="text-fg font-medium truncate">{formatUptime(system.uptime)}</dd>
 
-            <dt className="text-fg-3">Windows 服务</dt>
+            <dt className="text-fg-3">CPU 型号</dt><dd className="truncate" title={system.cpuModel}>{system.cpuModel || '—'}</dd>
+            <dt className="text-fg-3">可用内存</dt><dd>{formatBytes(system.memAvailable)}</dd>
+            <dt className="text-fg-3">Swap</dt><dd>{formatBytes(system.swapUsed)} / {formatBytes(system.swapTotal)}</dd>
+            {system.os === 'linux' && <><dt className="text-fg-3">系统负载</dt><dd title="1 / 5 / 15 分钟">{[system.load1,system.load5,system.load15].map(value => value.toFixed(2)).join(' / ')}</dd></>}
+            <dt className="text-fg-3">{system.os === 'linux' ? 'systemd' : 'Windows 服务'}</dt>
             <dd className="text-fg font-medium font-mono truncate">{data.serviceStatus}</dd>
 
             <dt className="text-fg-3">管理员权限</dt>

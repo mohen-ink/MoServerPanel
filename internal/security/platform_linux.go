@@ -40,17 +40,27 @@ type FirewallBackend interface {
 	EnableProfiles([]string) ([]string, error)
 	Status() FirewallStatus
 }
-type COMFirewallBackend struct{}
+type journalBackend struct{}
 
-func NewCOMFirewallBackend() *COMFirewallBackend { return &COMFirewallBackend{} }
-func (*COMFirewallBackend) SyncRules([]FirewallRuleSpec) error {
-	return errors.New("Linux 防火墙集成尚未启用；不会修改系统防火墙规则")
+const nativeSync = false
+
+func platformFirewall() FirewallBackend { return journalBackend{} }
+func (journalBackend) SyncRules([]FirewallRuleSpec) error {
+	return errors.New("fail2ban 通过日志独立管理封禁，不接受 Windows 同步规则")
 }
-func (*COMFirewallBackend) EnableProfiles([]string) ([]string, error) {
-	return nil, errors.New("Linux 防火墙集成尚未启用；不会修改系统防火墙配置")
+func (journalBackend) EnableProfiles([]string) ([]string, error) {
+	return nil, errors.New("Linux 不支持切换全局防火墙策略；请通过系统防火墙管理端配置")
 }
-func (*COMFirewallBackend) Status() FirewallStatus {
-	return FirewallStatus{ServiceStatus: "unsupported", ActiveProfiles: []string{}, LastSyncError: "Linux 防火墙集成尚未启用"}
+func (journalBackend) Status() FirewallStatus {
+	status := LinuxFail2BanStatus(context.Background())
+	state := "not_installed"
+	if status.Installed {
+		state = "unavailable"
+	}
+	if status.Active {
+		state = "running"
+	}
+	return FirewallStatus{ServiceStatus: state, ServiceRunning: status.Active, ActiveEnabled: status.Managed, ActiveProfiles: status.Jails, LastSyncError: status.Error}
 }
 
 type AuditPolicyStatus struct {
@@ -69,8 +79,7 @@ func EnableLogonFailureAudit(context.Context) error {
 func QueryEventsXML(string, string, int, bool) ([]string, error) {
 	return nil, errors.New("Windows Event Log 仅适用于 Windows")
 }
-func SubscribeEventsXML(ctx context.Context, _, _ string, _ func(string)) error {
-	<-ctx.Done()
-	return ctx.Err()
+func SubscribeEventsXML(context.Context, string, string, func(string)) error {
+	return errors.New("Windows Event Log 仅适用于 Windows")
 }
-func startPlatformMonitors(context.Context, *Manager) {}
+func CanSyncSecurityFirewall() bool { return false }

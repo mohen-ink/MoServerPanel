@@ -2,6 +2,12 @@
 
 package security
 
-import "context"
+import (
+	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
+)
 
-func startPlatformMonitors(ctx context.Context, manager *Manager) { manager.startEVTXMonitors(ctx) }
+const nativeSync = true
+
+func CanSyncSecurityFirewall() bool { return sysinfo.IsElevated() }
+
+func platformFirewall() FirewallBackend { return NewCOMFirewallBackend() }

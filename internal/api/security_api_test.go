@@ -10,16 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"win-server-panel/internal/acme"
-	"win-server-panel/internal/auth"
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/firewall"
-	"win-server-panel/internal/nginx"
-	"win-server-panel/internal/rdp"
-	"win-server-panel/internal/security"
-	"win-server-panel/internal/sshserver"
-	"win-server-panel/internal/sysinfo"
-	"win-server-panel/internal/updater"
+	"github.com/mohen-ink/MoServerPanel/internal/acme"
+	"github.com/mohen-ink/MoServerPanel/internal/auth"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/nginx"
+	"github.com/mohen-ink/MoServerPanel/internal/rdp"
+	"github.com/mohen-ink/MoServerPanel/internal/security"
+	"github.com/mohen-ink/MoServerPanel/internal/sshserver"
+	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/updater"
 )
 
 type noopFirewallBackend struct {
@@ -71,7 +71,7 @@ func TestSecurityAndRDPAPIFlow(t *testing.T) {
 	limiter.SetBackend(secMgr)
 	updMgr := updater.NewManager("test", nil)
 
-	srv := NewServer("test", store, authMgr, sysCollector, fwMgr, nginxMgr, acmeMgr, sshMgr, secMgr, rdpMgr, updMgr)
+	srv := NewServer("test", store, authMgr, sysCollector, fwMgr, nginxMgr, acmeMgr, WindowsServices(sshMgr, rdpMgr), secMgr, updMgr)
 	h := srv.Handler()
 
 	// 1. Setup admin account and capture auth cookie

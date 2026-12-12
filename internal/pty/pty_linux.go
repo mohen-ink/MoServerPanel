@@ -14,7 +14,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -28,8 +27,8 @@ type Terminal interface {
 }
 
 func ShellCommand(shell string) string {
-	if strings.TrimSpace(shell) != "" {
-		return shell
+	if shell == "bash" || shell == "/bin/bash" {
+		return "/bin/bash"
 	}
 	return "/bin/sh"
 }
@@ -37,6 +36,11 @@ func ShellCommand(shell string) string {
 func DefaultWorkDir() string { return ResolveWorkDir("") }
 
 func ResolveWorkDir(configured string) string {
+	if filepath.IsAbs(configured) {
+		if err := os.MkdirAll(configured, 0700); err == nil {
+			return filepath.Clean(configured)
+		}
+	}
 	candidates := []string{strings.TrimSpace(configured)}
 	if current, err := user.Current(); err == nil && current.HomeDir != "" {
 		candidates = append(candidates, current.HomeDir)
@@ -98,7 +102,7 @@ func Start(shell string, cols, rows int, workDir string) (Terminal, error) {
 		return nil, fmt.Errorf("set PTY size: %w", err)
 	}
 	slave := os.NewFile(uintptr(slaveFD), "pty-slave")
-	cmd := exec.Command("/bin/sh", "-lc", ShellCommand(shell))
+	cmd := exec.Command(ShellCommand(shell), "-i")
 	cmd.Dir = workDir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
@@ -158,5 +162,3 @@ func (t *linuxTerminal) Close() error {
 	})
 	return closeErr
 }
-
-var _ = unsafe.Sizeof(unix.Winsize{})

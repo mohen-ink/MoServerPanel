@@ -7,7 +7,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
-	"win-server-panel/internal/pty"
+	"github.com/mohen-ink/MoServerPanel/internal/pty"
 )
 
 func (m *Manager) serveSFTP(channel ssh.Channel) {

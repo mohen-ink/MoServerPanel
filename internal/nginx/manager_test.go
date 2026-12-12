@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 func getFreePort(t *testing.T) int {

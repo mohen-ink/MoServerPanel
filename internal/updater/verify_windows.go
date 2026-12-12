@@ -1,11 +1,19 @@
 package updater
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 )
+
+const delegateToService = false
+
+func CanApply() bool { return true }
+func delegateUpgrade(context.Context, string) error {
+	return errors.New("systemd 升级仅适用于 Linux")
+}
 
 func verifyExecutable(path string) error {
 	f, err := os.Open(path)

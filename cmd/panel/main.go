@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,25 +14,30 @@ import (
 	"syscall"
 	"time"
 
-	"win-server-panel/internal/acme"
-	"win-server-panel/internal/api"
-	"win-server-panel/internal/auth"
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/firewall"
-	"win-server-panel/internal/netproxy"
-	"win-server-panel/internal/nginx"
-	"win-server-panel/internal/rdp"
-	"win-server-panel/internal/security"
-	"win-server-panel/internal/service"
-	"win-server-panel/internal/sshserver"
-	"win-server-panel/internal/sysinfo"
-	"win-server-panel/internal/updater"
+	"github.com/mohen-ink/MoServerPanel/internal/acme"
+	"github.com/mohen-ink/MoServerPanel/internal/api"
+	"github.com/mohen-ink/MoServerPanel/internal/auth"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/netproxy"
+	"github.com/mohen-ink/MoServerPanel/internal/nginx"
+	"github.com/mohen-ink/MoServerPanel/internal/security"
+	"github.com/mohen-ink/MoServerPanel/internal/service"
+	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/updater"
 )
 
 var Version = "0.1.0-dev"
+var platformCommands = map[string]func() error{}
 
 func main() {
 	if len(os.Args) > 1 {
+		if run, ok := platformCommands[os.Args[1]]; ok {
+			if err := run(); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 		switch os.Args[1] {
 		case "version", "-v", "--version":
 			fmt.Printf("MoServerPanel v%s\n", Version)
@@ -57,7 +63,7 @@ func main() {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	portFlag := fs.Int("port", 0, "Override panel listen port")
 	addrFlag := fs.String("addr", "", "Override panel listen address")
-	dataDirFlag := fs.String("data-dir", "", `Data directory path (default: %ProgramData%\MoServerPanel)`)
+	dataDirFlag := fs.String("data-dir", "", "Data directory path (default: "+defaultDataDir()+")")
 	_ = fs.Parse(os.Args[1:])
 
 	dataDir := resolveDataDir(*dataDirFlag)
@@ -81,6 +87,13 @@ func main() {
 	}
 }
 
+type panelServices struct {
+	store    *config.Store
+	firewall *firewall.Manager
+	security *security.Manager
+	limiter  *auth.RateLimiter
+}
+
 func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride int) error {
 	updater.CleanupOldBinary()
 
@@ -99,15 +112,9 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 	nginxMgr := nginx.NewManager(store)
 	nginxMgr.SetFirewallManager(fwMgr)
 	acmeMgr := acme.NewManager(store, nginxMgr)
-	sshMgr := sshserver.NewManager(store, limiter)
-	rdpMgr := rdp.NewManager(store, fwMgr)
-	secMgr := security.NewManager(store, security.NewCOMFirewallBackend(), &panelPortResolver{
+	secMgr := security.NewManager(store, nil, &panelPortResolver{
 		store:        store,
-		rdpMgr:       rdpMgr,
 		portOverride: portOverride,
-	})
-	rdpMgr.SetPortChangedHook(func(newPort int) {
-		secMgr.OnPortChanged("rdp", newPort)
 	})
 	limiter.SetBackend(secMgr)
 	updaterMgr := updater.NewManager(Version, cancelRun)
@@ -115,28 +122,24 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 		return store.GetConfig().Proxy
 	})
 
-	// Extract embedded Nginx right away so status & version are immediately ready
-	if err := nginxMgr.EnsureReady(); err != nil {
-		log.Printf("[nginx] warning: failed to prepare embedded nginx: %v", err)
-	}
-
 	cfg := store.GetConfig()
+	if !cfg.Auth.Initialized && linuxPanel {
+		if err := store.PrepareSetupCode(); err != nil {
+			return err
+		}
+	}
 
 	// Start Fail2Ban / Intrusion Protection background engine
 	secMgr.Start(runCtx)
 
 	// Auto-start managed services if configured
-	if cfg.Nginx.AutoStart {
+	if cfg.Nginx.AutoStart && nginxMgr.Available() {
 		autoStartNginx(runCtx, store, nginxMgr)
+	} else if err := nginxMgr.EnsureReady(); err != nil {
+		log.Printf("[nginx] %v", err)
 	}
 
-	if shouldAutoStartEmbeddedSSH() && cfg.SSH.AutoStart && cfg.SSH.PasswordHash != "" {
-		if err := sshMgr.Start(); err != nil {
-			log.Printf("[ssh] auto-start failed: %v", err)
-		} else {
-			log.Printf("[ssh] auto-started on %s:%d", cfg.SSH.ListenAddr, cfg.SSH.Port)
-		}
-	}
+	platform := platformServices(runCtx, panelServices{store, fwMgr, secMgr, limiter})
 
 	acmeMgr.StartRenewalLoop(runCtx)
 
@@ -149,9 +152,9 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 		port = portOverride
 	}
 
-	srv := api.NewServer(Version, store, authMgr, sysCollector, fwMgr, nginxMgr, acmeMgr, sshMgr, secMgr, rdpMgr, updaterMgr)
+	srv := api.NewServer(Version, store, authMgr, sysCollector, fwMgr, nginxMgr, acmeMgr, platform, secMgr, updaterMgr)
 	httpSrv := &http.Server{
-		Addr:              fmt.Sprintf("%s:%d", listenAddr, port),
+		Addr:              net.JoinHostPort(strings.Trim(listenAddr, "[]"), fmt.Sprint(port)),
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
@@ -171,7 +174,6 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 		return err
 	case <-runCtx.Done():
 		log.Printf("[panel] shutting down gracefully...")
-		sshMgr.Shutdown()
 		_ = nginxMgr.Stop()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -214,7 +216,7 @@ func autoStartNginx(ctx context.Context, store *config.Store, nginxMgr *nginx.Ma
 
 func handleServiceCmd(args []string) {
 	if len(args) == 0 {
-		fmt.Println("Usage: mo-server-panel.exe service <install|uninstall|start|stop|status> [--port 8900] [--data-dir path]")
+		fmt.Println("Usage: mo-server-panel service <install|uninstall|start|stop|restart|status> [--port 8900] [--data-dir path]")
 		os.Exit(1)
 	}
 	action := args[0]
@@ -245,6 +247,8 @@ func handleServiceCmd(args []string) {
 		if err == nil {
 			fmt.Println("MoServerPanel 服务已停止。")
 		}
+	case "restart":
+		err = service.Restart()
 	case "status":
 		st, stErr := service.Status()
 		if stErr != nil {
@@ -289,15 +293,11 @@ func handleResetPasswordCmd(args []string) {
 
 type panelPortResolver struct {
 	store        *config.Store
-	rdpMgr       *rdp.Manager
 	portOverride int
 }
 
 func (p *panelPortResolver) RDPPort() int {
-	if p.rdpMgr != nil {
-		return p.rdpMgr.RDPPort()
-	}
-	return rdp.ReadPort()
+	return rdpPort()
 }
 
 func (p *panelPortResolver) SSHPort() int {
@@ -339,10 +339,14 @@ func handleUnbanCmd(args []string) {
 		os.Exit(1)
 	}
 
-	removed, err := security.UnbanCLI(store, target, rdp.ReadPort())
+	removed, err := security.UnbanCLI(store, target, rdpPort())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
 		os.Exit(1)
+	}
+	if linuxPanel {
+		fmt.Printf("已移除 %d 条本地封禁；系统 fail2ban 记录独立管理。\n", removed)
+		return
 	}
 	if strings.EqualFold(target, "all") {
 		fmt.Printf("已清空全部封禁记录（共移除 %d 条），并同步清理 Windows 防火墙封禁规则。\n", removed)
@@ -371,9 +375,11 @@ func handleUpdateCmd(args []string) {
 			os.Exit(1)
 		}
 		mgr.SetProxyProvider(func() config.ProxyConfig { return validated })
-	} else if st, err := config.NewStore(resolveDataDir(*dataDirFlag)); err == nil {
-		proxyCfg := st.GetConfig().Proxy
-		mgr.SetProxyProvider(func() config.ProxyConfig { return proxyCfg })
+	} else if !linuxPanel {
+		if st, err := config.NewStore(resolveDataDir(*dataDirFlag)); err == nil {
+			proxyCfg := st.GetConfig().Proxy
+			mgr.SetProxyProvider(func() config.ProxyConfig { return proxyCfg })
+		}
 	}
 	ctx := context.Background()
 
@@ -414,14 +420,13 @@ func handleUpdateCmd(args []string) {
 	fmt.Printf("已成功更新至 v%s（SHA256 校验通过）！\n", rel.LatestVersion)
 	if st, stErr := service.Status(); stErr == nil && st == "running" {
 		fmt.Println("检测到 MoServerPanel 服务正在运行，正在重启服务...")
-		_ = service.Stop()
-		if err := service.Start(); err != nil {
-			fmt.Fprintf(os.Stderr, "重启服务失败，请手动执行 mo-server-panel.exe service start: %v\n", err)
+		if err := service.RestartAfterUpgrade(); err != nil {
+			fmt.Fprintf(os.Stderr, "升级后服务启动失败: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Println("MoServerPanel 服务已重启并运行新版本！")
 	} else {
-		fmt.Println("重新运行 mo-server-panel.exe 即可生效。")
+		fmt.Println("重新运行面板即可生效。")
 	}
 }
 
@@ -436,6 +441,17 @@ func resolveDataDir(flagVal string) string {
 }
 
 func printUsage() {
+	if linuxPanel {
+		fmt.Printf(`MoServerPanel v%s · Linux
+mo-server-panel [--addr 127.0.0.1] [--port 8900] [--data-dir /var/lib/mo-server-panel]
+mo-server-panel service <install|uninstall|start|stop|restart|status>
+mo-server-panel reset-password --password <newpass> [--username admin] [--data-dir path]
+mo-server-panel unban <IP|CIDR|all> [--data-dir path]
+mo-server-panel update [--check]
+journalctl -u mo-server-panel.service -n 100
+`, Version)
+		return
+	}
 	fmt.Printf(`MoServerPanel v%s - 轻量级跨平台服务器管理面板
 
 用法:

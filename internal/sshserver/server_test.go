@@ -15,8 +15,8 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
-	"win-server-panel/internal/auth"
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/auth"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 func getFreePort(t *testing.T) int {

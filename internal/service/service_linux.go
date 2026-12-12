@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/mohen-ink/MoServerPanel/internal/native"
 )
 
 const (
@@ -58,43 +61,121 @@ func Install(port int, dataDir string) error {
 	for _, arg := range args {
 		command += " " + systemdQuote(arg)
 	}
-	serviceUser := ""
-	if _, err := user.Lookup("mo-server-panel"); err == nil {
-		serviceUser = "User=mo-server-panel\nGroup=mo-server-panel\n"
+	if _, err := user.Lookup("mo-server-panel"); err != nil {
+		return errors.New("请先使用 install-linux.sh 创建专用服务用户")
 	}
-	writePaths := "/var/lib/mo-server-panel /var/log/mo-server-panel"
-	if dataDir != "" {
-		absData, err := filepath.Abs(dataDir)
-		if err != nil {
-			return err
+	if exe != "/usr/local/bin/mo-server-panel" {
+		return errors.New("请使用安装脚本将程序安装到 /usr/local/bin/mo-server-panel")
+	}
+	for _, path := range []string{"/usr/local", "/usr/local/bin", exe} {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 || info.Mode().Perm()&0022 != 0 {
+			return fmt.Errorf("服务程序与目录须归 root 所有且禁止其他用户写入: %s", path)
 		}
-		writePaths += " " + systemdEscapePath(absData)
+	}
+	if !filepath.IsAbs(dataDir) || strings.ContainsAny(dataDir, "\r\n$") {
+		return errors.New("数据目录必须为绝对路径")
 	}
 	unit := "[Unit]\nDescription=" + Description + "\nAfter=network-online.target\nWants=network-online.target\n\n" +
-		"[Service]\nType=simple\n" + serviceUser + "ExecStart=" + command + "\nRestart=on-failure\nRestartSec=5s\n" +
-		"NoNewPrivileges=true\nProtectSystem=full\nProtectHome=true\nPrivateTmp=true\nReadWritePaths=" + writePaths + "\n" +
+		"After=mo-server-panel-control.socket nftables.service ufw.service firewalld.service\nWants=mo-server-panel-control.socket\n" +
+		"[Service]\nType=simple\nUser=mo-server-panel\nGroup=mo-server-panel\nExecStart=" + command + "\nRestart=on-failure\nRestartSec=5s\n" +
+		"NoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadWritePaths=" + systemdQuote(dataDir) + "\n" +
 		"AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n"
-	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
-		return fmt.Errorf("写入 systemd unit 失败: %w", err)
+	socket := "[Unit]\nDescription=MoServerPanel control socket\n[Socket]\nListenStream=" + native.Socket + "\nSocketUser=mo-server-panel\nSocketMode=0600\nAccept=yes\nRemoveOnStop=yes\nMaxConnections=8\n[Install]\nWantedBy=sockets.target\n"
+	helper := "[Unit]\nDescription=MoServerPanel system control\n[Service]\nExecStart=" + systemdQuote(exe) + " system-control\nStandardInput=socket\nStandardOutput=socket\nStandardError=journal\nRuntimeMaxSec=13min\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectHome=yes\nUMask=0077\n"
+	for path, contents := range map[string]string{unitPath: unit, controlSocket: socket, controlService: helper} {
+		if err := writeUnit(path, contents); err != nil {
+			return err
+		}
 	}
 	if err := systemctl("daemon-reload"); err != nil {
 		return err
 	}
-	if err := systemctl("enable", "--now", "mo-server-panel.service"); err != nil {
+	if err := systemctl("enable", "--now", "mo-server-panel-control.socket"); err != nil {
 		return err
 	}
-	return nil
+	if err := systemctl("enable", "mo-server-panel.service"); err != nil {
+		return err
+	}
+	return Restart()
+}
+
+const controlSocket = "/etc/systemd/system/mo-server-panel-control.socket"
+const controlService = "/etc/systemd/system/mo-server-panel-control@.service"
+
+func writeUnit(path, contents string) error {
+	if old, err := os.ReadFile(path); err == nil && !strings.HasPrefix(string(old), "# MoServerPanel\n") && !(path == unitPath && strings.HasPrefix(string(old), "[Unit]\nDescription="+Description+"\n")) {
+		return fmt.Errorf("拒绝覆盖非面板单元 %s", path)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".msp-unit-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString("# MoServerPanel\n" + contents)
+	if err == nil {
+		err = tmp.Chmod(0644)
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func Uninstall() error {
 	if os.Geteuid() != 0 {
 		return errors.New("卸载 systemd 服务需要 root 权限")
 	}
-	_ = systemctl("disable", "--now", "mo-server-panel.service")
-	if err := os.Remove(unitPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	for _, path := range []string{unitPath, controlSocket, controlService} {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(string(data), "# MoServerPanel\n") && !(path == unitPath && strings.HasPrefix(string(data), "[Unit]\nDescription="+Description+"\n")) {
+			return fmt.Errorf("拒绝删除非面板单元 %s", path)
+		}
+		if path != controlService {
+			if err := systemctl("disable", "--now", filepath.Base(path)); err != nil {
+				return err
+			}
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
 	}
 	return systemctl("daemon-reload")
+}
+
+func Restart() error { return systemctl("restart", "mo-server-panel.service") }
+
+func RestartAfterUpgrade() error {
+	const path = "/usr/local/bin/mo-server-panel"
+	running, err := os.Stat("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	backup, err := os.Stat(path + ".old")
+	if err != nil || !os.SameFile(running, backup) {
+		return errors.New("非系统安装路径，未重启现有服务")
+	}
+	err = Restart()
+	if err == nil {
+		time.Sleep(3 * time.Second)
+		state, statusErr := Status()
+		if statusErr == nil && state == "running" {
+			return nil
+		}
+		err = fmt.Errorf("新服务状态 %s: %v", state, statusErr)
+	}
+	if restore := os.Rename(path+".old", path); restore != nil {
+		return errors.Join(err, restore)
+	}
+	return errors.Join(fmt.Errorf("程序已回滚: %w", err), Restart())
 }
 
 func Start() error { return systemctl("start", "mo-server-panel.service") }
@@ -132,5 +213,3 @@ func systemctl(args ...string) error {
 func systemdQuote(value string) string {
 	return "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "", "%", "%%").Replace(value) + "\""
 }
-
-func systemdEscapePath(value string) string { return strings.ReplaceAll(value, " ", "\\x20") }

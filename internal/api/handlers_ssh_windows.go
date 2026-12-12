@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"win-server-panel/internal/sshserver"
+	"github.com/mohen-ink/MoServerPanel/internal/sshserver"
 )
 
 func (s *Server) handleSSHStatus(w http.ResponseWriter, r *http.Request) {

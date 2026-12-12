@@ -5,14 +5,14 @@
 ## 核心功能
 
 * **单文件分发**：Go 后端内嵌 React 前端静态资源；Windows 版内嵌官方 Nginx，Linux 版使用系统 Nginx，不携带 Windows Nginx 资源。
-* **端口通行（Windows 防火墙）**：
+* **端口通行（系统防火墙）**：
   * 可视化增删改、启停面板托管的入站端口规则（支持 TCP/UDP、端口段、来源 IP/CIDR 白名单与备注），以 `MoServerPanel` 分组及 `MSP-` 前缀安全隔离。
   * 实时扫描本机监听端口与对应进程（支持一键放行），并支持查看系统已有入站规则。
 * **Nginx 反向代理与 SSL 证书**：
-  * 全权托管内嵌 Nginx 启停、开机自启与运行日志查看。
+  * 托管面板独立 Nginx 实例的启停、开机自启与运行日志查看，不接管 Linux 发行版的 nginx.service。
   * 可视化配置 HTTP/HTTPS 反向代理、WebSocket 透传、真实 IP 请求头、强制 301 跳 HTTPS 与自定义指令；每次应用前自动执行 `nginx -t` 校验，失败自动回滚。
   * 支持手动上传 PEM 证书以及 **Let's Encrypt (ACME)** 自动签发（HTTP-01 / Cloudflare DNS-01 / 阿里云 DNS-01）与到期前 30 天自动续期。
-* **内置 SSH / SFTP 服务**：
+* **内置 SSH / SFTP 服务（仅 Windows）**：
   * 纯密码登录、独立账号体系（无需修改 Windows 系统密码），基于 Windows ConPTY 与 `pkg/sftp`，兼容 Xshell / Tabby / FinalShell / WinSCP / OpenSSH。
   * 内置防爆破 IP 自动封禁、活跃连接实时查看与一键断开。
 * **系统概览与网页终端**：
@@ -26,9 +26,9 @@
 
 | 平台 | 已提供能力 | 当前限制 |
 | --- | --- | --- |
-| Windows AMD64 | 保留 Windows 防火墙、RDP、内置 SSH/SFTP、网页终端、Windows Nginx、证书及安全审计 | 原有 Windows 功能继续使用原数据目录 `%ProgramData%\\MoServerPanel` |
-| Linux AMD64 | systemd 面板服务、系统监控、Linux PTY 网页终端、原生 Nginx 配置管理基础、证书/ACME 代码路径 | 暂无防火墙/RDP/Fail2Ban/内置 SSH；Nginx、证书部署及安装升级流程尚需 Debian/Ubuntu 实机验收 |
-| Linux ARM64 | 可交叉构建和分发 | 尚未运行时验证 |
+| Windows 10/11、Server 2019/2022/2025 AMD64 | Defender 防火墙、RDP、内置 SSH/SFTP、PowerShell/CMD、内嵌 Nginx、证书和事件审计 | 保留 `%ProgramData%\MoServerPanel` 及旧 JSON 格式；本机仅验证 Windows 11 |
+| Debian 12/13、Ubuntu 22.04/24.04 AMD64 | systemd、监控、原生 Nginx、证书、系统防火墙、可选 fail2ban、系统 OpenSSH 共存 | 开发版，待 Linux 原生验证。无 RDP、内置 SSH/SFTP、Windows 审计或网页终端 |
+| Linux ARM64 | 与 AMD64 共用 Linux 实现 | 暂仅交叉编译，未运行验证 |
 
 Linux 新配置默认监听 `127.0.0.1:8900`。首次配置后如需远程访问，请通过 SSH 隧道或在确认网络防护后自行改为公网监听地址。Linux 默认数据目录为 `/var/lib/mo-server-panel`，可继续用 `--data-dir` 或 `MSP_DATA_DIR` 覆盖。
 
@@ -94,7 +94,7 @@ C:\ProgramData\MoServerPanel\
 
 ### 本地构建
 
-本机需安装 **Go（1.26+）** 与 **Node.js（20+）**。构建所有目标时运行：
+本机需安装 **Go（1.26+）** 与 **Node.js（推荐 22）**。只构建 Windows 时运行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
@@ -110,19 +110,33 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-all.ps1
 
 ### Linux 安装
 
-在 Debian/Ubuntu 目标机以 root 安装，脚本可重复执行并保留数据：
+从同一可信版本下载 `install-linux.sh`、对应架构二进制和 `SHA256SUMS.txt` 放到同一目录。脚本根据本机架构选择程序并强制校验；校验和不替代发布者签名。脚本可重复运行，重新安装会重启面板。首次安装自定义路径可用 `sudo MSP_DATA_DIR=/srv/msp bash install-linux.sh`，已有目录需允许专用服务用户写入。不要使用系统目录或其他服务的目录。
 
 ```bash
-sudo bash scripts/install-linux.sh release/mo-server-panel-linux-amd64
+sudo bash install-linux.sh
+sudo mo-server-panel service status
+sudo journalctl -u mo-server-panel.service -n 100 --no-pager
 ```
 
-管理服务使用 `mo-server-panel service status|start|stop|uninstall`。卸载程序可运行 `sudo bash scripts/uninstall-linux.sh`；该脚本保留 `/var/lib/mo-server-panel` 用户数据。
+1. 默认仅监听 `127.0.0.1:8900`。首次使用本机浏览器或 SSH 隧道，从服务器本机读取 `<数据目录>/store/setup-code`，在初始化页填写。随机码仅限本机连接使用，初始化完成即删除。不要把初始化码发到聊天或写入日志。
+2. 面板使用 `mo-server-panel` 专用用户，仅保留低端口绑定能力。`/etc/mo-server-panel/data-dir` 记录脚本安装路径；业务配置和证书放在数据目录。高权限操作经权限为 `0600` 的 Unix socket 触发同一程序的按需 systemd 单元，不授予面板 sudo 权限，不额外常驻守护进程。
+3. `sudo mo-server-panel service start|stop|restart|status` 管理面板。系统服务安装方式支持网页更新；受限服务独立从 GitHub 重新检查最新版本，要求平台匹配、SHA256 和版本自检，保留 `.old`，服务启动检查失败时尝试恢复。前台运行请使用 `mo-server-panel update --check` 和 `mo-server-panel update`，更新后自行重启。不要同时启动多次升级。
+4. 安装 Nginx 前先检查现有服务。未安装时可在本机运行 `sudo apt install nginx` 并确认。Linux 新安装不会默认启动额外的 Nginx，按需在面板启动并选择是否自启。发行版服务可能占用 80/443；面板只对数据目录下的独立配置、日志和 PID 操作。请自行规划端口，面板不会停用系统实例。HTTP-01 需要对应域名可达面板实例的 80 端口；否则可使用 Cloudflare 或阿里云 DNS-01。
+5. 卸载使用 `sudo bash uninstall-linux.sh` 并确认。默认保留数据、服务账号、面板创建的安全规则和 fail2ban 配置；需要移除时先在面板内删除相应规则、禁用专属 jail。nftables 和 iptables 运行时规则依靠面板启动恢复，不写系统全局持久化文件。
+
+### Linux 网络与安全
+
+- `GET /api/system/capabilities` 提供平台和功能标记。端口通行优先使用已启用的 UFW 或 firewalld（默认区域），否则识别现有 iptables INPUT 规则、nftables 或 iptables。两个前端同时启用、权限不足或无法可靠检测时，不提供写入。安装组件后请稍候刷新页面。不会自动开启系统防火墙或修改默认策略。
+- 支持端口、来源 IP/CIDR、手动长期 IP 封禁、规则启停与删除；UFW 和 firewalld 每条仅支持单个来源和单个端口或连续范围。后端切换时不自动迁移规则。nftables 使用独立 `inet mo_server_panel` 表，允许规则**不能覆盖其他链的拒绝策略**。页面显示托管配置与后端快照，不保证公网可达。变更前请保留可用的独立管理通道。
+- fail2ban 为可选系统组件，不随面板静默安装。可在本机确认安装 `fail2ban` 和 `python3-systemd`，核对系统现有策略并启动后，在「入侵防护」启用面板 jail。仅写入 `/etc/fail2ban/filter.d/mo-server-panel.conf` 和 `/etc/fail2ban/jail.d/mo-server-panel.local`，校验后重载，失败尝试恢复。系统 `sshd` 和其他 jail 只读。修改面板端口后请重新应用该策略。
+- 面板只记录真实 TCP 对端的认证失败，不信任请求头；SSH 隧道及本机代理不会提供远端客户端地址。fail2ban、面板应用层限流、手动防火墙封禁彼此独立，不会通过同步清空其他来源的封禁。保留系统 OpenSSH 原配置。
 
 ### GitHub Actions 自动构建发布
 
 仓库已配置 [.github/workflows/release.yml](.github/workflows/release.yml)：
 
-* **推送版本 Tag 自动发版**：推送以 `v` 开头的标签（如 `v0.1.0`，含 `-` 的如 `v0.1.0-beta.1` 会自动标记为 Pre-release）时，自动在 `windows-latest` 上完成前端编译、内嵌 Nginx 下载、Go 单文件构建、单元测试与 SHA256 校验，并创建 GitHub Release 上传 `mo-server-panel.exe` 和 `SHA256SUMS.txt`。
+* PR、推送 main 或手动触发测试构建，不发布版本。Windows 构建一次前端并生成三个二进制；Ubuntu 22.04/24.04 测试 systemd、隔离网络命名空间中的 nftables 和安装卸载；Debian 12/13 容器限制为 2 CPU、2 GiB，执行 Go 测试、前台运行和 30 秒主进程 RSS/CPU 采样，不代表完整 VPS 验收。
+* **推送版本 Tag 自动发版**：仅推送 `v*` 标签且所有测试作业通过后发布三个二进制、两个 Linux 脚本和 `SHA256SUMS.txt`。
 * **手动触发测试构建**：也可在 GitHub 仓库的 **Actions → Build & Release → Run workflow** 中手动触发构建并下载 Artifact。
 
 ```powershell

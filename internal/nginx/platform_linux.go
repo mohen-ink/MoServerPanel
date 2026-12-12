@@ -3,6 +3,7 @@
 package nginx
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"win-server-panel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
 func hasEmbeddedNginx() bool                               { return false }
@@ -31,19 +32,39 @@ func mimeTypesPath() string {
 	return "/etc/mime.types"
 }
 
-func nginxExecutablePath(dir string) string {
-	local := filepath.Join(dir, "nginx")
-	if info, err := os.Stat(local); err == nil && !info.IsDir() {
-		return local
+func nginxExecutablePath(_ string) string {
+	if _, err := os.Stat("/usr/sbin/nginx"); err == nil {
+		return "/usr/sbin/nginx"
 	}
 	if exe, err := exec.LookPath("nginx"); err == nil {
 		return exe
 	}
-	return local
+	return "/usr/sbin/nginx"
 }
+
+func managedProcess(pid int32, dir string) bool {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return false
+	}
+	command := strings.ReplaceAll(string(raw), "\x00", " ")
+	return strings.Contains(command, "nginx: master process") && strings.Contains(command, " -p "+dir+"/ -c conf/nginx.conf")
+}
+
+const tempPaths = `client_body_temp_path temp/client;
+    proxy_temp_path temp/proxy;
+    fastcgi_temp_path temp/fastcgi;
+    uwsgi_temp_path temp/uwsgi;
+    scgi_temp_path temp/scgi;`
 
 func writeManagedConfig(path string, data []byte, mode os.FileMode) error {
 	if previous, err := os.ReadFile(path); err == nil {
+		if bytes.Equal(data, previous) {
+			return nil
+		}
+		if !bytes.HasPrefix(previous, []byte("# Managed by MoServerPanel")) && !bytes.HasPrefix(previous, []byte("# Site: ")) && !strings.HasSuffix(path, "_acme_temp.conf") {
+			return fmt.Errorf("拒绝覆盖未知 Nginx 配置 %s", path)
+		}
 		backup := fmt.Sprintf("%s.bak.%s", path, time.Now().UTC().Format("20060102T150405.000000000"))
 		if err := os.WriteFile(backup, previous, 0o600); err != nil {
 			return fmt.Errorf("备份现有 Nginx 配置失败: %w", err)

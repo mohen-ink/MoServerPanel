@@ -33,6 +33,7 @@ type Overview struct {
 	CPUPercent   float64    `json:"cpuPercent"`
 	MemTotal     uint64     `json:"memTotal"`
 	MemUsed      uint64     `json:"memUsed"`
+	MemAvailable uint64     `json:"memAvailable"`
 	MemPercent   float64    `json:"memPercent"`
 	SwapTotal    uint64     `json:"swapTotal"`
 	SwapUsed     uint64     `json:"swapUsed"`
@@ -49,6 +50,7 @@ type Overview struct {
 }
 
 type Collector struct {
+	last        Overview
 	mu          sync.Mutex
 	lastNetTime time.Time
 	lastSent    uint64
@@ -60,6 +62,11 @@ func NewCollector() *Collector {
 }
 
 func (c *Collector) Collect() Overview {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.last.CollectedAt) < 2*time.Second {
+		return c.last
+	}
 	ov := Overview{
 		Arch:        runtime.GOARCH,
 		IsAdmin:     IsElevated(),
@@ -75,16 +82,20 @@ func (c *Collector) Collect() Overview {
 		ov.Uptime = h.Uptime
 	}
 
-	if pcts, err := cpu.Percent(150*time.Millisecond, false); err == nil && len(pcts) > 0 {
+	if pcts, err := cpu.Percent(0, false); err == nil && len(pcts) > 0 {
 		ov.CPUPercent = pcts[0]
 	}
-	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
-		ov.CPUModel = infos[0].ModelName
+	ov.CPUModel = c.last.CPUModel
+	if ov.CPUModel == "" {
+		if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
+			ov.CPUModel = infos[0].ModelName
+		}
 	}
 
 	if vm, err := mem.VirtualMemory(); err == nil {
 		ov.MemTotal = vm.Total
 		ov.MemUsed = vm.Used
+		ov.MemAvailable = vm.Available
 		ov.MemPercent = vm.UsedPercent
 	}
 	if swap, err := mem.SwapMemory(); err == nil {
@@ -116,7 +127,6 @@ func (c *Collector) Collect() Overview {
 		ov.NetBytesSent = sent
 		ov.NetBytesRecv = recv
 
-		c.mu.Lock()
 		now := time.Now()
 		if !c.lastNetTime.IsZero() {
 			dt := now.Sub(c.lastNetTime).Seconds()
@@ -132,8 +142,8 @@ func (c *Collector) Collect() Overview {
 		c.lastNetTime = now
 		c.lastSent = sent
 		c.lastRecv = recv
-		c.mu.Unlock()
 	}
 
+	c.last = ov
 	return ov
 }

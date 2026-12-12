@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,8 +17,8 @@ import (
 
 	"github.com/shirou/gopsutil/v4/process"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/platformproc"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/platformproc"
 )
 
 type Status struct {
@@ -68,9 +69,13 @@ type SiteListItem struct {
 }
 
 type Manager struct {
-	mu    sync.Mutex
-	store *config.Store
-	fwMgr FirewallPortManager
+	versionMu      sync.Mutex
+	version        string
+	versionExe     string
+	versionChecked time.Time
+	mu             sync.Mutex
+	store          *config.Store
+	fwMgr          FirewallPortManager
 }
 
 func NewManager(store *config.Store) *Manager {
@@ -115,6 +120,14 @@ func (m *Manager) NginxDir() string {
 	return resolveNginxDir(m.store, cfg.Nginx.CustomPath)
 }
 
+func (m *Manager) Available() bool {
+	if hasEmbeddedNginx() {
+		return true
+	}
+	_, err := os.Stat(nginxExecutablePath(m.NginxDir()))
+	return err == nil
+}
+
 func (m *Manager) ExePath() string {
 	return nginxExecutablePath(m.NginxDir())
 }
@@ -141,7 +154,9 @@ func (m *Manager) ensureReadyLocked() error {
 			return fmt.Errorf("Nginx 可执行文件不可用: %w", err)
 		}
 		for _, sub := range []string{"conf", filepath.Join("conf", "conf.d"), "logs", "temp"} {
-			_ = os.MkdirAll(filepath.Join(dir, sub), 0o755)
+			if err := os.MkdirAll(filepath.Join(dir, sub), 0o750); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -194,7 +209,12 @@ func (m *Manager) syncAllSitesLocked() error {
 				continue
 			}
 			if !validFiles[e.Name()] {
-				_ = os.Remove(filepath.Join(confDir, e.Name()))
+				path := filepath.Join(confDir, e.Name())
+				if raw, err := os.ReadFile(path); err == nil && bytes.HasPrefix(raw, []byte("# Site: ")) && bytes.Contains(raw, []byte("(ID: "+strings.TrimSuffix(e.Name(), ".conf")+")")) {
+					if err := os.Remove(path); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -253,17 +273,29 @@ func (m *Manager) detectRunningPID() (int32, bool) {
 			return 0, false
 		}
 	}
+	if !managedProcess(pid, m.NginxDir()) {
+		return 0, false
+	}
 	return pid, true
 }
 
 func (m *Manager) readVersion(dir, exe string) string {
+	m.versionMu.Lock()
+	defer m.versionMu.Unlock()
+	if m.versionExe == exe && time.Since(m.versionChecked) < time.Minute {
+		return m.version
+	}
 	cmd := exec.Command(exe, "-v")
 	cmd.Dir = dir
 	platformproc.Configure(cmd)
-	out, _ := cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return ""
+	}
 	s := strings.TrimSpace(string(out))
 	if idx := strings.Index(s, "nginx/"); idx >= 0 {
-		return strings.TrimSpace(s[idx:])
+		m.version, m.versionExe, m.versionChecked = strings.TrimSpace(s[idx:]), exe, time.Now()
+		return m.version
 	}
 	return s
 }
@@ -327,7 +359,11 @@ func (m *Manager) startLocked() error {
 			return nil
 		}
 		select {
-		case <-waitCh:
+		case err := <-waitCh:
+			if err == nil {
+				waitCh = nil
+				continue
+			}
 			if _, running := m.detectRunningPID(); running {
 				return nil
 			}
@@ -648,7 +684,8 @@ func (m *Manager) CreateSite(raw SiteInput) (config.ProxySite, error) {
 	if err := m.store.SaveProxies(func(sites []config.ProxySite) ([]config.ProxySite, error) {
 		return append(sites, site), nil
 	}); err != nil {
-		return config.ProxySite{}, err
+		site.Enabled = false
+		return config.ProxySite{}, errors.Join(err, m.applySingleSiteWithRollbackLocked(site))
 	}
 	return site, nil
 }
@@ -697,7 +734,7 @@ func (m *Manager) UpdateSite(id string, raw SiteInput) (config.ProxySite, error)
 		}
 		return sites, errors.New("站点不存在")
 	}); err != nil {
-		return config.ProxySite{}, err
+		return config.ProxySite{}, errors.Join(err, m.applySingleSiteWithRollbackLocked(existing))
 	}
 	return updated, nil
 }
@@ -711,7 +748,9 @@ func (m *Manager) DeleteSite(id string) error {
 	}
 	confPath := filepath.Join(m.ConfDir(), id+".conf")
 	oldBytes, existed := readOptionalFile(confPath)
-	_ = os.Remove(confPath)
+	if err := os.Remove(confPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 
 	if err := m.reloadLocked(); err != nil {
 		if existed {
@@ -720,7 +759,7 @@ func (m *Manager) DeleteSite(id string) error {
 		return err
 	}
 
-	return m.store.SaveProxies(func(sites []config.ProxySite) ([]config.ProxySite, error) {
+	err := m.store.SaveProxies(func(sites []config.ProxySite) ([]config.ProxySite, error) {
 		out := make([]config.ProxySite, 0, len(sites))
 		for _, s := range sites {
 			if s.ID != id {
@@ -729,6 +768,10 @@ func (m *Manager) DeleteSite(id string) error {
 		}
 		return out, nil
 	})
+	if err != nil && existed {
+		return errors.Join(err, writeManagedConfig(confPath, oldBytes, 0644), m.reloadLocked())
+	}
+	return err
 }
 
 func (m *Manager) PreviewSiteConfig(id string) (string, error) {
@@ -770,26 +813,22 @@ func (m *Manager) applySingleSiteWithRollbackLocked(site config.ProxySite) error
 			return fmt.Errorf("写入站点配置失败: %w", err)
 		}
 	} else {
-		_ = os.Remove(confPath)
-	}
-
-	if out, err := m.testConfigLocked(); err != nil {
-		// Rollback!
-		if existed {
-			_ = os.WriteFile(confPath, oldBytes, 0o644)
-		} else {
-			_ = os.Remove(confPath)
+		if err := os.Remove(confPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		return fmt.Errorf("Nginx 配置校验失败，已自动回滚:\n%s", out)
 	}
 
 	if err := m.reloadLocked(); err != nil {
 		if existed {
-			_ = os.WriteFile(confPath, oldBytes, 0o644)
+			if restore := writeManagedConfig(confPath, oldBytes, 0644); restore != nil {
+				return errors.Join(err, restore)
+			}
 		} else {
-			_ = os.Remove(confPath)
+			if remove := os.Remove(confPath); remove != nil && !errors.Is(remove, os.ErrNotExist) {
+				return errors.Join(err, remove)
+			}
 		}
-		return err
+		return fmt.Errorf("配置已自动回滚: %w", err)
 	}
 	return nil
 }
@@ -896,7 +935,17 @@ func (m *Manager) ReadLogs(logType string, lines int) (string, error) {
 }
 
 func (m *Manager) readTailLog(path string, maxLines int) string {
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err == nil && info.Size() > 1<<20 {
+		if _, err = file.Seek(-(1 << 20), io.SeekEnd); err != nil {
+			return ""
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 1<<20))
 	if err != nil {
 		return ""
 	}

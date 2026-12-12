@@ -27,8 +27,8 @@ import (
 	"github.com/go-acme/lego/v4/providers/http/webroot"
 	"github.com/go-acme/lego/v4/registration"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/nginx"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/nginx"
 )
 
 type IssueRequest struct {
@@ -119,7 +119,7 @@ func saveACMEUser(path string, u *acmeUser) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o600)
+	return config.WritePrivate(path, raw)
 }
 
 func (m *Manager) IssueACME(req IssueRequest) (config.Certificate, error) {
@@ -324,11 +324,38 @@ func (m *Manager) RenewCert(id string) (config.Certificate, error) {
 		return config.Certificate{}, err
 	}
 
-	if err := os.WriteFile(existing.CertPath, res.Certificate, 0o644); err != nil {
+	previousCert, err := os.ReadFile(existing.CertPath)
+	if err != nil {
 		return config.Certificate{}, err
 	}
-	if err := os.WriteFile(existing.KeyPath, res.PrivateKey, 0o600); err != nil {
+	previousKey, err := os.ReadFile(existing.KeyPath)
+	if err != nil {
 		return config.Certificate{}, err
+	}
+	deployed := false
+	for _, site := range m.store.ListProxies() {
+		if site.Enabled && site.SSL && site.CertID == id {
+			deployed = true
+			break
+		}
+	}
+	rollback := func(cause error) error {
+		err := errors.Join(cause, config.WritePrivate(existing.CertPath, previousCert), config.WritePrivate(existing.KeyPath, previousKey))
+		if deployed {
+			err = errors.Join(err, m.nginxMgr.Reload())
+		}
+		return err
+	}
+	if err := config.WritePrivate(existing.CertPath, res.Certificate); err != nil {
+		return config.Certificate{}, err
+	}
+	if err := config.WritePrivate(existing.KeyPath, res.PrivateKey); err != nil {
+		return config.Certificate{}, rollback(err)
+	}
+	if deployed {
+		if err := m.nginxMgr.Reload(); err != nil {
+			return config.Certificate{}, rollback(err)
+		}
 	}
 
 	now := time.Now()
@@ -351,11 +378,8 @@ func (m *Manager) RenewCert(id string) (config.Certificate, error) {
 		}
 		return list, nil
 	}); err != nil {
-		return config.Certificate{}, err
+		return config.Certificate{}, rollback(err)
 	}
-
-	// Reload Nginx so updated certificate takes effect immediately
-	_ = m.nginxMgr.Reload()
 	return m.sanitizeCert(updated), nil
 }
 

@@ -1,0 +1,54 @@
+//go:build linux
+
+package security
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestFail2BanFilter(t *testing.T) {
+	binary, err := exec.LookPath("fail2ban-regex")
+	if err != nil {
+		t.Skip("fail2ban-regex not installed")
+	}
+	filter := filepath.Join(t.TempDir(), "mo-server-panel.conf")
+	if err := os.WriteFile(filter, []byte(filterData), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(binary, "[auth] panel login failure remote_ip=192.0.2.31", filter).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "1 matched") {
+		t.Fatalf("filter: %v %s", err, out)
+	}
+}
+
+func TestFail2BanJailIsolation(t *testing.T) {
+	names := parseJails("Status\n`- Jail list:\tsshd, mo-server-panel\n")
+	if !reflect.DeepEqual(names, []string{"sshd", "mo-server-panel"}) {
+		t.Fatal(names)
+	}
+	if got := parseFail2BanIPs("`- Banned IP list:\t"); got == nil || len(got) != 0 {
+		t.Fatal("empty list must encode as []")
+	}
+	policy := JailPolicy{Enabled: true, Find: 300, Ban: 3600, Retry: 5, Port: 8900, Ignore: "192.0.2.11/24, ::1"}
+	data, err := renderJail(policy)
+	if err != nil || strings.Contains(data, "[sshd]") || !strings.Contains(data, "192.0.2.0/24") || !strings.Contains(data, "port = 8900") {
+		t.Fatal(data, err)
+	}
+	policy.Ignore = "bad\n[other]"
+	if _, err = renderJail(policy); err == nil {
+		t.Fatal("invalid whitelist accepted")
+	}
+}
+
+func TestParseFail2BanIPs(t *testing.T) {
+	output := "Status for the jail: sshd\n|- Banned IP list: 192.0.2.10 2001:db8::2 192.0.2.10\n"
+	want := []string{"192.0.2.10", "2001:db8::2"}
+	if got := parseFail2BanIPs(output); !reflect.DeepEqual(got, want) {
+		t.Fatalf("parsed IPs = %#v, want %#v", got, want)
+	}
+}

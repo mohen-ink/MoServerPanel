@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"win-server-panel/internal/rdp"
+	"github.com/mohen-ink/MoServerPanel/internal/rdp"
 )
 
 func (s *Server) handleRDPStatus(w http.ResponseWriter, r *http.Request) {

@@ -11,11 +11,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/platformproc"
-	"win-server-panel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/platformproc"
 )
 
 const (
@@ -24,7 +24,7 @@ const (
 )
 
 var (
-	ErrElevationRequired = errors.New("修改 Windows 防火墙需要管理员权限，请以管理员身份运行面板或安装为 Windows 服务")
+	ErrElevationRequired = errors.New("修改防火墙需要管理员权限或 Linux 本机控制服务")
 	portPartRegex        = regexp.MustCompile(`^\d+(-\d+)?$`)
 )
 
@@ -52,6 +52,7 @@ type RuleInput struct {
 }
 
 type Manager struct {
+	mu    sync.Mutex
 	store *config.Store
 }
 
@@ -162,6 +163,17 @@ func psQuote(s string) string {
 }
 
 func (m *Manager) validateInput(in RuleInput) (RuleInput, error) {
+	if allowIPBlock && in.Protocol == "IP" {
+		if err := validateIPBlock(in.RemoteAddress, in.Action, in.Port); err != nil {
+			return in, err
+		}
+		in.Name = sanitizeText(in.Name, 64)
+		if in.Name == "" {
+			in.Name = "手动封禁 " + in.RemoteAddress
+		}
+		in.Remark = sanitizeText(in.Remark, 200)
+		return in, nil
+	}
 	port, err := ValidatePortSpec(in.Port)
 	if err != nil {
 		return in, err
@@ -192,6 +204,24 @@ func (m *Manager) validateInput(in RuleInput) (RuleInput, error) {
 		Enabled:       in.Enabled,
 		Remark:        remark,
 	}, nil
+}
+
+func validateIPBlock(source, action, port string) error {
+	if action != "Block" || port != "*" {
+		return errors.New("IP 规则仅支持全端口封禁")
+	}
+	prefix, err := netip.ParsePrefix(source)
+	if err != nil {
+		addr, err := netip.ParseAddr(source)
+		if err != nil || addr.Zone() != "" {
+			return errors.New("请填写单个 IP 或 CIDR")
+		}
+		prefix = netip.PrefixFrom(addr, addr.BitLen())
+	}
+	if prefix.Bits() == 0 || prefix.Masked() != prefix || prefix.Addr().IsUnspecified() || prefix.Addr().Is4In6() || prefix.Addr().IsLoopback() || prefix.Contains(netip.MustParseAddr("127.0.0.1")) || prefix.Contains(netip.IPv6Loopback()) {
+		return errors.New("拒绝封禁全网、本机、映射地址或未对齐网段")
+	}
+	return nil
 }
 
 func (m *Manager) ListManagedRules() []config.FirewallRule {
@@ -225,7 +255,9 @@ func (m *Manager) EnsureTCPPortAllowed(ctx context.Context, port int, ruleName, 
 }
 
 func (m *Manager) CreateRule(ctx context.Context, raw RuleInput) (config.FirewallRule, error) {
-	if !sysinfo.IsElevated() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !CanManageSystemFirewall() {
 		return config.FirewallRule{}, ErrElevationRequired
 	}
 	in, err := m.validateInput(raw)
@@ -249,21 +281,26 @@ func (m *Manager) CreateRule(ctx context.Context, raw RuleInput) (config.Firewal
 		UpdatedAt:     now,
 	}
 
-	if err := m.applyWinRule(ctx, rule); err != nil {
+	if err := m.replaceRule(ctx, nil, &rule); err != nil {
 		return config.FirewallRule{}, err
 	}
 
 	if err := m.store.SaveFirewallRules(func(rules []config.FirewallRule) ([]config.FirewallRule, error) {
 		return append(rules, rule), nil
 	}); err != nil {
-		_ = m.removeWinRule(ctx, rule.WinRuleName)
-		return config.FirewallRule{}, err
+		return config.FirewallRule{}, errors.Join(err, m.replaceRule(context.Background(), &rule, nil))
 	}
 	return rule, nil
 }
 
 func (m *Manager) UpdateRule(ctx context.Context, id string, raw RuleInput) (config.FirewallRule, error) {
-	if !sysinfo.IsElevated() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.updateRule(ctx, id, raw)
+}
+
+func (m *Manager) updateRule(ctx context.Context, id string, raw RuleInput) (config.FirewallRule, error) {
+	if !CanManageSystemFirewall() {
 		return config.FirewallRule{}, ErrElevationRequired
 	}
 	existing, ok := m.store.GetFirewallRule(id)
@@ -285,13 +322,7 @@ func (m *Manager) UpdateRule(ctx context.Context, id string, raw RuleInput) (con
 	updated.Remark = in.Remark
 	updated.UpdatedAt = time.Now()
 
-	// Remove old Windows rule(s) and recreate cleanly so protocol/port changes always succeed
-	if err := m.removeWinRule(ctx, existing.WinRuleName); err != nil {
-		return config.FirewallRule{}, err
-	}
-	if err := m.applyWinRule(ctx, updated); err != nil {
-		// Best effort rollback
-		_ = m.applyWinRule(ctx, existing)
+	if err := m.replaceRule(ctx, &existing, &updated); err != nil {
 		return config.FirewallRule{}, err
 	}
 
@@ -304,18 +335,20 @@ func (m *Manager) UpdateRule(ctx context.Context, id string, raw RuleInput) (con
 		}
 		return rules, errors.New("规则不存在")
 	}); err != nil {
-		return config.FirewallRule{}, err
+		return config.FirewallRule{}, errors.Join(err, m.replaceRule(context.Background(), &updated, &existing))
 	}
 
 	return updated, nil
 }
 
 func (m *Manager) ToggleRule(ctx context.Context, id string, enabled bool) (config.FirewallRule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	existing, ok := m.store.GetFirewallRule(id)
 	if !ok {
 		return config.FirewallRule{}, errors.New("规则不存在")
 	}
-	return m.UpdateRule(ctx, id, RuleInput{
+	return m.updateRule(ctx, id, RuleInput{
 		Name:          existing.Name,
 		Protocol:      existing.Protocol,
 		Port:          existing.Port,
@@ -327,17 +360,19 @@ func (m *Manager) ToggleRule(ctx context.Context, id string, enabled bool) (conf
 }
 
 func (m *Manager) DeleteRule(ctx context.Context, id string) error {
-	if !sysinfo.IsElevated() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !CanManageSystemFirewall() {
 		return ErrElevationRequired
 	}
 	existing, ok := m.store.GetFirewallRule(id)
 	if !ok {
 		return errors.New("规则不存在")
 	}
-	if err := m.removeWinRule(ctx, existing.WinRuleName); err != nil {
+	if err := m.replaceRule(ctx, &existing, nil); err != nil {
 		return err
 	}
-	return m.store.SaveFirewallRules(func(rules []config.FirewallRule) ([]config.FirewallRule, error) {
+	err := m.store.SaveFirewallRules(func(rules []config.FirewallRule) ([]config.FirewallRule, error) {
 		out := make([]config.FirewallRule, 0, len(rules))
 		for _, r := range rules {
 			if r.ID != id {
@@ -346,6 +381,10 @@ func (m *Manager) DeleteRule(ctx context.Context, id string) error {
 		}
 		return out, nil
 	})
+	if err != nil {
+		return errors.Join(err, m.replaceRule(context.Background(), nil, &existing))
+	}
+	return nil
 }
 
 func (m *Manager) applyWinRule(ctx context.Context, rule config.FirewallRule) error {
@@ -428,6 +467,10 @@ func (m *Manager) removeWinRule(ctx context.Context, winRuleName string) error {
 }
 
 func (m *Manager) ListSystemInboundRules(ctx context.Context) ([]SystemRule, error) {
+	return listPlatformSystemRules(ctx)
+}
+
+func listWindowsSystemRules(ctx context.Context) ([]SystemRule, error) {
 	script := `
 $ErrorActionPreference = 'SilentlyContinue'
 $portMap = @{}

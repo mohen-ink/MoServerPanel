@@ -5,16 +5,17 @@ import (
 	"strings"
 	"time"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/netproxy"
-	"win-server-panel/internal/service"
-	"win-server-panel/internal/sysinfo"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/netproxy"
+	"github.com/mohen-ink/MoServerPanel/internal/service"
+	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
 )
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	ov := s.sys.Collect()
 	ngx := s.nginxMgr.Status()
-	sshSt := s.sshMgr.Status()
+	features := platformFeatures()
 	fwRules := s.fwMgr.ListManagedRules()
 	certs := s.store.ListCerts()
 
@@ -35,18 +36,18 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	svcStatus, _ := service.Status()
 
 	var secSummary any
-	if s.secMgr != nil {
+	if s.secMgr != nil && features.SecurityAudit {
 		secSummary = s.secMgr.DashboardSummary()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"system": ov,
 		"nginx":  ngx,
-		"ssh":    sshSt,
+		"ssh":    s.sshStatus(),
 		"firewall": map[string]any{
 			"total":   len(fwRules),
 			"enabled": enabledFw,
-			"isAdmin": ov.IsAdmin,
+			"isAdmin": firewall.CanManageSystemFirewall(),
 		},
 		"certs": map[string]any{
 			"total":        len(certs),

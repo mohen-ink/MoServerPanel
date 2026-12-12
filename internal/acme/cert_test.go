@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"win-server-panel/internal/config"
-	"win-server-panel/internal/nginx"
+	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/nginx"
 )
 
 func generateTestCertPEM(t *testing.T, domains []string) (string, string) {
