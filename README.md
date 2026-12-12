@@ -135,9 +135,12 @@ sudo journalctl -u mo-server-panel.service -n 100 --no-pager
 
 仓库已配置 [.github/workflows/release.yml](.github/workflows/release.yml)：
 
-* PR、推送 main 或手动触发测试构建，不发布版本。Windows 构建一次前端并生成三个二进制；Ubuntu 22.04/24.04 测试 systemd、隔离网络命名空间中的 nftables 和安装卸载；Debian 12/13 容器限制为 2 CPU、2 GiB，执行 Go 测试、前台运行和 30 秒主进程 RSS/CPU 采样，不代表完整 VPS 验收。
+推送分支（包括 `main`）或创建、更新 PR 均不会触发此工作流。
+
+工作流运行时，Windows 构建一次前端并生成三个二进制。Ubuntu 22.04/24.04 测试 systemd、隔离网络命名空间中的 nftables 和安装卸载。Debian 12/13 容器限制为 2 CPU、2 GiB，执行 Go 测试、前台运行和 30 秒主进程 RSS/CPU 采样。容器测试不能替代完整的 VPS 验收。
+
 * **推送版本 Tag 自动发版**：仅推送 `v*` 标签且所有测试作业通过后发布三个二进制、两个 Linux 脚本和 `SHA256SUMS.txt`。
-* **手动触发测试构建**：也可在 GitHub 仓库的 **Actions → Build & Release → Run workflow** 中手动触发构建并下载 Artifact。
+* **手动触发测试构建**：在 GitHub 仓库的 **Actions → Build & Release → Run workflow** 中运行构建和测试，可下载构建产物，不会发布版本。
 
 ```powershell
 git tag v0.1.0
