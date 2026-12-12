@@ -19,7 +19,7 @@ const delegateToService = true
 
 func CanApply() bool {
 	exe, err := os.Executable()
-	if err != nil || exe != "/usr/local/bin/mo-server-panel" || !service.IsWindowsService() || os.Geteuid() == 0 {
+	if err != nil || exe != "/usr/local/bin/mo-server-panel" || !service.IsWindowsService() {
 		return false
 	}
 	socket, err := os.Stat(native.Socket)

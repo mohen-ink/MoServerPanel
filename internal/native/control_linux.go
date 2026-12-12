@@ -68,7 +68,9 @@ func Call(ctx context.Context, action string, input, result any, local Handler) 
 	ctx, cancel := context.WithTimeout(ctx, timeout(action)+3*time.Second)
 	defer cancel()
 	var reply response
-	if os.Geteuid() == 0 {
+	// Even UID 0 is sandboxed in the panel unit. Only an unrestricted local
+	// invocation can run these operations without the control socket.
+	if os.Geteuid() == 0 && local != nil && os.Getenv("MSP_USE_CONTROL_SOCKET") != "1" {
 		value, err := local(ctx, req)
 		if err != nil {
 			return err

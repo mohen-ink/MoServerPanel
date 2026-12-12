@@ -61,9 +61,21 @@ func Install(port int, dataDir string) error {
 	for _, arg := range args {
 		command += " " + systemdQuote(arg)
 	}
-	if _, err := user.Lookup("mo-server-panel"); err != nil {
-		return errors.New("请先使用 install-linux.sh 创建专用服务用户")
+	login := os.Getenv("SUDO_USER")
+	if login == "" {
+		login = "root"
 	}
+	account, err := user.Lookup(login)
+	if err != nil {
+		return fmt.Errorf("找不到安装账号 %q: %w", login, err)
+	}
+	// Use the resolved numeric UID for both units. systemd uses its primary
+	// group, which need not have the same name as the login.
+	uid, err := strconv.ParseUint(account.Uid, 10, 32)
+	if err != nil {
+		return fmt.Errorf("无效的用户 ID: %w", err)
+	}
+	identity := strconv.FormatUint(uid, 10)
 	if exe != "/usr/local/bin/mo-server-panel" {
 		return errors.New("请使用安装脚本将程序安装到 /usr/local/bin/mo-server-panel")
 	}
@@ -78,10 +90,10 @@ func Install(port int, dataDir string) error {
 	}
 	unit := "[Unit]\nDescription=" + Description + "\nAfter=network-online.target\nWants=network-online.target\n\n" +
 		"After=mo-server-panel-control.socket nftables.service ufw.service firewalld.service\nWants=mo-server-panel-control.socket\n" +
-		"[Service]\nType=simple\nUser=mo-server-panel\nGroup=mo-server-panel\nExecStart=" + command + "\nRestart=on-failure\nRestartSec=5s\n" +
+		"[Service]\nType=simple\nUser=" + identity + "\nEnvironment=MSP_USE_CONTROL_SOCKET=1\nExecStart=" + command + "\nRestart=on-failure\nRestartSec=5s\n" +
 		"NoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadWritePaths=" + systemdQuote(dataDir) + "\n" +
 		"AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n"
-	socket := "[Unit]\nDescription=MoServerPanel control socket\n[Socket]\nListenStream=" + native.Socket + "\nSocketUser=mo-server-panel\nSocketMode=0600\nAccept=yes\nRemoveOnStop=yes\nMaxConnections=8\n[Install]\nWantedBy=sockets.target\n"
+	socket := "[Unit]\nDescription=MoServerPanel control socket\n[Socket]\nListenStream=" + native.Socket + "\nSocketUser=" + identity + "\nSocketMode=0600\nAccept=yes\nRemoveOnStop=yes\nMaxConnections=8\n[Install]\nWantedBy=sockets.target\n"
 	helper := "[Unit]\nDescription=MoServerPanel system control\n[Service]\nExecStart=" + systemdQuote(exe) + " system-control\nStandardInput=socket\nStandardOutput=socket\nStandardError=journal\nRuntimeMaxSec=13min\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectHome=yes\nUMask=0077\n"
 	for path, contents := range map[string]string{unitPath: unit, controlSocket: socket, controlService: helper} {
 		if err := writeUnit(path, contents); err != nil {
@@ -91,7 +103,11 @@ func Install(port int, dataDir string) error {
 	if err := systemctl("daemon-reload"); err != nil {
 		return err
 	}
-	if err := systemctl("enable", "--now", "mo-server-panel-control.socket"); err != nil {
+	if err := systemctl("enable", "mo-server-panel-control.socket"); err != nil {
+		return err
+	}
+	// Recreate the socket so a previous installer's UID cannot retain access.
+	if err := systemctl("restart", "mo-server-panel-control.socket"); err != nil {
 		return err
 	}
 	if err := systemctl("enable", "mo-server-panel.service"); err != nil {

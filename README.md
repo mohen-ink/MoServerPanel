@@ -110,7 +110,21 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-all.ps1
 
 ### Linux 安装
 
-从同一可信版本下载 `install-linux.sh`、对应架构二进制和 `SHA256SUMS.txt` 放到同一目录。脚本根据本机架构选择程序并强制校验；校验和不替代发布者签名。脚本可重复运行，重新安装会重启面板。首次安装自定义路径可用 `sudo MSP_DATA_DIR=/srv/msp bash install-linux.sh`，已有目录需允许专用服务用户写入。不要使用系统目录或其他服务的目录。
+从 `v0.2.1` 起支持一键安装。使用 `v0.2.0` 时请参考[旧版安装流程](https://github.com/mohen-ink/MoServerPanel/blob/v0.2.0/README.md#linux-安装)。
+
+根据登录方式选择以下一条命令安装最新正式版。脚本根据主机架构下载 AMD64 或 ARM64 程序。安装时检查程序版本及安装命令支持情况，不下载或验证哈希文件。请使用可信来源。
+
+```bash
+# root 直接登录
+curl -fsSL https://github.com/mohen-ink/MoServerPanel/releases/latest/download/install-linux.sh | bash
+
+# 普通用户登录
+curl -fsSL https://github.com/mohen-ink/MoServerPanel/releases/latest/download/install-linux.sh | sudo bash
+```
+
+安装不会创建系统账号。直接以 root 登录时，面板使用 root 运行。通过 sudo 安装时，面板使用原登录账号运行。首次安装可选择端口和监听范围。回车或无交互终端时默认仅监听 `127.0.0.1:8900`。选择 `0.0.0.0` 会监听所有 IPv4 网卡，脚本不会开放防火墙或配置 HTTPS。
+
+**离线安装**时，将同一版本的 `install-linux.sh` 和对应架构的二进制放在同一目录，也可将程序路径作为脚本的第一个参数传入。下面的命令以普通用户为例，root 可省略 `sudo`。
 
 ```bash
 sudo bash install-linux.sh
@@ -118,11 +132,13 @@ sudo mo-server-panel service status
 sudo journalctl -u mo-server-panel.service -n 100 --no-pager
 ```
 
+无人值守安装示例为 `sudo MSP_NONINTERACTIVE=1 MSP_ADDR=127.0.0.1 MSP_PORT=9000 bash install-linux.sh`。重装会重启服务，保留现有配置中的监听地址和端口。可用 `MSP_DATA_DIR` 指定数据目录，运行账号需有读写权限。建议使用默认路径 `/var/lib/mo-server-panel`，不要使用系统目录或其他服务的目录。
+
 1. 默认仅监听 `127.0.0.1:8900`。首次使用本机浏览器或 SSH 隧道，从服务器本机读取 `<数据目录>/store/setup-code`，在初始化页填写。随机码仅限本机连接使用，初始化完成即删除。不要把初始化码发到聊天或写入日志。
-2. 面板使用 `mo-server-panel` 专用用户，仅保留低端口绑定能力。`/etc/mo-server-panel/data-dir` 记录脚本安装路径；业务配置和证书放在数据目录。高权限操作经权限为 `0600` 的 Unix socket 触发同一程序的按需 systemd 单元，不授予面板 sudo 权限，不额外常驻守护进程。
+2. `/etc/mo-server-panel/data-dir` 记录数据目录。systemd 限制面板进程的写入范围和系统权限。防火墙、fail2ban 和网页升级通过仅运行账号可读写的本机 Unix socket 按需调用控制服务。
 3. `sudo mo-server-panel service start|stop|restart|status` 管理面板。系统服务安装方式支持网页更新；受限服务独立从 GitHub 重新检查最新版本，要求平台匹配、SHA256 和版本自检，保留 `.old`，服务启动检查失败时尝试恢复。前台运行请使用 `mo-server-panel update --check` 和 `mo-server-panel update`，更新后自行重启。不要同时启动多次升级。
 4. 安装 Nginx 前先检查现有服务。未安装时可在本机运行 `sudo apt install nginx` 并确认。Linux 新安装不会默认启动额外的 Nginx，按需在面板启动并选择是否自启。发行版服务可能占用 80/443；面板只对数据目录下的独立配置、日志和 PID 操作。请自行规划端口，面板不会停用系统实例。HTTP-01 需要对应域名可达面板实例的 80 端口；否则可使用 Cloudflare 或阿里云 DNS-01。
-5. 卸载使用 `sudo bash uninstall-linux.sh` 并确认。默认保留数据、服务账号、面板创建的安全规则和 fail2ban 配置；需要移除时先在面板内删除相应规则、禁用专属 jail。nftables 和 iptables 运行时规则依靠面板启动恢复，不写系统全局持久化文件。
+5. 卸载使用 `sudo bash uninstall-linux.sh` 并确认。默认保留数据、面板创建的安全规则和 fail2ban 配置，不删除系统账号。需要移除规则时先在面板内删除相应规则、禁用专属 jail。nftables 和 iptables 运行时规则依靠面板启动恢复，不写系统全局持久化文件。
 
 ### Linux 网络与安全
 
