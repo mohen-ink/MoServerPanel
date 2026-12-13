@@ -4,17 +4,15 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/native"
 	"github.com/mohen-ink/MoServerPanel/internal/security"
 )
 
@@ -50,7 +48,7 @@ func platformCapabilityDetails() (string, bool, string) {
 		if time.Since(jailProbe.checked) > time.Minute {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			jailProbe.managed = security.LinuxFail2BanStatus(ctx).Managed
+			jailProbe.managed = security.HasPanelJail(ctx)
 			jailProbe.checked = time.Now()
 		}
 		if jailProbe.managed {
@@ -65,7 +63,11 @@ func fail2banInstalled() bool {
 	return err == nil
 }
 
-func (s *Server) registerPlatformRoutes() {
+func (s *Server) registerPlatformRoutes(registerFirewall func(string, http.HandlerFunc)) {
+	registerFirewall("PUT /api/firewall/system-rules/{id}", s.handleSystemRule)
+	registerFirewall("DELETE /api/firewall/system-rules/{id}", s.handleSystemRule)
+	s.mux.Handle("POST /api/nginx/install", s.requireAuth(http.HandlerFunc(s.handleInstallNginx)))
+	s.mux.Handle("POST /api/system/fail2ban/install", s.requireAuth(http.HandlerFunc(s.handleInstallFail2Ban)))
 	s.mux.Handle("GET /api/system/fail2ban", s.requireAuth(http.HandlerFunc(s.handleFail2BanStatus)))
 	s.mux.Handle("POST /api/system/fail2ban/unban", s.requireAuth(http.HandlerFunc(s.handleFail2BanUnban)))
 	s.mux.Handle("PUT /api/system/fail2ban/policy", s.requireAuth(http.HandlerFunc(s.handleJailPolicy)))
@@ -83,15 +85,57 @@ func (s *Server) registerPlatformRoutes() {
 	})))
 }
 
-const requireSetupCode = true
+const limitLocalLogin = true
 const requireFirewallConfirmation = true
 
-func (s *Server) validSetup(r *http.Request, code string) bool {
-	if !net.ParseIP(clientIP(r)).IsLoopback() {
-		return false
+func (s *Server) handleSystemRule(w http.ResponseWriter, r *http.Request) {
+	op := firewall.SystemChange{ID: r.PathValue("id")}
+	if r.Method == http.MethodPut {
+		var next firewall.RuleInput
+		if decodeJSON(r, &next) != nil {
+			writeError(w, 400, "规则格式错误")
+			return
+		}
+		op.Next = &next
 	}
-	expected, err := os.ReadFile(filepath.Join(s.store.StoreDir(), "setup-code"))
-	return err == nil && len(expected) >= 32 && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(string(expected))), []byte(strings.TrimSpace(code))) == 1
+	if err := firewall.ChangeSystemRule(r.Context(), op); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleInstallNginx(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-MSP-Confirm") != "nginx" {
+		writeError(w, 400, "请确认安装 Nginx")
+		return
+	}
+	if !s.nginxMgr.Available() {
+		if err := native.Call(r.Context(), "install-nginx", nil, nil, native.Install); err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+	}
+	if err := s.nginxMgr.Start(); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	s.handleNginxStatus(w, r)
+}
+
+func (s *Server) handleInstallFail2Ban(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-MSP-Confirm") != "fail2ban" {
+		writeError(w, 400, "请确认安装 fail2ban")
+		return
+	}
+	if err := native.Call(r.Context(), "install-fail2ban", nil, nil, native.Install); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	jailProbe.Lock()
+	jailProbe.checked = time.Time{}
+	jailProbe.Unlock()
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleJailPolicy(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +147,9 @@ func (s *Server) handleJailPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "请明确确认面板 jail 策略变更")
 		return
 	}
-	request.Policy.Port = s.secMgr.PanelPort()
+	if !request.Policy.SSH {
+		request.Policy.Port = s.secMgr.PanelPort()
+	}
 	if err := security.ConfigureJail(r.Context(), request.Policy); err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -128,11 +174,11 @@ func (s *Server) handleFail2BanUnban(w http.ResponseWriter, r *http.Request) {
 		IP      string `json:"ip"`
 		Confirm bool   `json:"confirm"`
 	}
-	if err := decodeJSON(r, &request); err != nil || !request.Confirm || request.Jail != "mo-server-panel" {
+	if err := decodeJSON(r, &request); err != nil || !request.Confirm || request.Jail == "" {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
-	if err := security.UnbanLinuxFail2BanIP(r.Context(), request.IP); err != nil {
+	if err := security.UnbanLinuxFail2BanIP(r.Context(), request.Jail, request.IP); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

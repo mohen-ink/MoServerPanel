@@ -23,12 +23,22 @@ type ListeningPort struct {
 }
 
 func (m *Manager) ListListeningPorts() ([]ListeningPort, error) {
+	ports, err := platformPorts()
+	if err != nil {
+		return nil, err
+	}
+	rules := m.store.ListFirewallRules()
+	for i, p := range ports {
+		ports[i].ManagedAllow = isPortAllowedByManagedRules(rules, p.Protocol, int(p.Port))
+	}
+	return ports, nil
+}
+
+func scanPorts() ([]ListeningPort, error) {
 	conns, err := gnet.Connections("inet")
 	if err != nil {
 		return nil, err
 	}
-
-	managedRules := m.store.ListFirewallRules()
 
 	type procMeta struct {
 		name string
@@ -70,6 +80,9 @@ func (m *Manager) ListListeningPorts() ([]ListeningPort, error) {
 			}
 			proto = "TCP"
 		case 2: // SOCK_DGRAM (UDP)
+			if c.Raddr.Port != 0 {
+				continue
+			}
 			proto = "UDP"
 		default:
 			continue
@@ -83,13 +96,12 @@ func (m *Manager) ListListeningPorts() ([]ListeningPort, error) {
 
 		pm := getProc(c.Pid)
 		result = append(result, ListeningPort{
-			Protocol:     proto,
-			LocalAddr:    c.Laddr.IP,
-			Port:         c.Laddr.Port,
-			PID:          c.Pid,
-			ProcessName:  pm.name,
-			ProcessPath:  pm.path,
-			ManagedAllow: isPortAllowedByManagedRules(managedRules, proto, int(c.Laddr.Port)),
+			Protocol:    proto,
+			LocalAddr:   c.Laddr.IP,
+			Port:        c.Laddr.Port,
+			PID:         c.Pid,
+			ProcessName: pm.name,
+			ProcessPath: pm.path,
 		})
 	}
 

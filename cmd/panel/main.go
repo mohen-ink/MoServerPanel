@@ -123,11 +123,6 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 	})
 
 	cfg := store.GetConfig()
-	if !cfg.Auth.Initialized && linuxPanel {
-		if err := store.PrepareSetupCode(); err != nil {
-			return err
-		}
-	}
 
 	// Start Fail2Ban / Intrusion Protection background engine
 	secMgr.Start(runCtx)
@@ -444,7 +439,7 @@ func printUsage() {
 	if linuxPanel {
 		fmt.Printf(`MoServerPanel v%s · Linux
 mo-server-panel [--addr 127.0.0.1] [--port 8900] [--data-dir /var/lib/mo-server-panel]
-mo-server-panel init-listener --data-dir path [--addr 127.0.0.1] [--port 8900]
+mo-server-panel init-listener --data-dir path [--addr 127.0.0.1] [--port 8900] [--password-stdin]
 mo-server-panel service <install|uninstall|start|stop|restart|status>
 mo-server-panel reset-password --password <newpass> [--username admin] [--data-dir path]
 mo-server-panel unban <IP|CIDR|all> [--data-dir path]

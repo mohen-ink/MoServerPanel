@@ -4,15 +4,19 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/mohen-ink/MoServerPanel/internal/api"
+	"github.com/mohen-ink/MoServerPanel/internal/auth"
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 	"github.com/mohen-ink/MoServerPanel/internal/firewall"
 	"github.com/mohen-ink/MoServerPanel/internal/native"
@@ -25,11 +29,13 @@ func init() {
 	platformCommands["system-control"] = func() error {
 		return native.Serve(func(ctx context.Context, req native.Request) (any, error) {
 			switch req.Action {
+			case "install-nginx", "install-fail2ban":
+				return native.Install(ctx, req)
 			case "upgrade":
 				return nil, updater.ApplyServiceUpgrade(ctx, Version, req)
-			case "firewall-info", "firewall-list", "firewall-change":
+			case "firewall-info", "firewall-list", "firewall-change", "firewall-system", "firewall-ports":
 				return firewall.Control(ctx, req)
-			case "jails", "jail-unban", "jail-policy":
+			case "jails", "jail-unban", "jail-policy", "jail-active":
 				return security.Control(ctx, req)
 			}
 			return nil, errors.New("不支持的系统操作")
@@ -44,6 +50,7 @@ func initListener() error {
 	dir := fs.String("data-dir", "", "Panel data directory")
 	addr := fs.String("addr", "127.0.0.1", "Initial listen address")
 	port := fs.Int("port", 8900, "Initial listen port")
+	setup := fs.Bool("password-stdin", false, "Create admin on first install, blank for a random password")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		return err
 	}
@@ -57,10 +64,12 @@ func initListener() error {
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			return err
 		}
-		fmt.Println(cfg.ListenAddr, cfg.Port)
-		return nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+		if cfg.Auth.Initialized || !*setup {
+			fmt.Println(cfg.ListenAddr, cfg.Port)
+			return nil
+		}
+		*addr, *port = cfg.ListenAddr, cfg.Port
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	store, err := config.NewStore(*dir)
@@ -77,6 +86,21 @@ func initListener() error {
 	}
 	cfg := store.GetConfig()
 	fmt.Println(cfg.ListenAddr, cfg.Port)
+	if *setup && !cfg.Auth.Initialized {
+		input, err := io.ReadAll(io.LimitReader(os.Stdin, 75))
+		if err != nil {
+			return err
+		}
+		password := strings.TrimSuffix(strings.TrimSuffix(string(input), "\n"), "\r")
+		if password == "" {
+			password = rand.Text()
+		}
+		if err := auth.NewManager(store, nil).Setup("admin", password); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(store.StoreDir(), "setup-code"))
+		fmt.Println(password)
+	}
 	return nil
 }
 

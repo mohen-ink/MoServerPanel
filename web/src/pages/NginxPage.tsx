@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Code2,
+  Download,
   Edit2,
   FileText,
   Globe,
@@ -670,7 +671,6 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
   };
 
   const handleQuickAllowPort = async (s: ProxySite) => {
-    if (linux && !await confirmDialog({title: '创建防火墙允许规则', description: `为 ${s.name} 放行缺失的 TCP 端口？系统其他规则仍然生效。`})) return;
     setAllowingSiteId(s.id);
     try {
       const res = await api.allowNginxSiteFirewall(s.id);
@@ -720,7 +720,7 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
     <div>
       <PageHeader
         title="Nginx 反向代理"
-        description={`${linux ? '系统二进制 · 独立实例' : '内嵌托管'} ${status?.version || 'Nginx'} · 配置修改自动校验并在失败时回滚`}
+        description={status?.version || undefined}
         actions={
           <Button variant="primary" icon={Plus} onClick={openCreate}>
             新建反代站点
@@ -730,7 +730,14 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
 
       <div className="space-y-4">
         {/* Nginx Service Control Bar */}
-        {linux && status && !status.installed && <Alert tone="warning" title="未检测到系统 Nginx">在服务器本机运行 <code>sudo apt install nginx</code>，确认安装后再启动面板实例。发行版服务可能占用端口，面板不会替你停止它。</Alert>}
+        {linux && status && !status.installed ? (
+          <Card bodyClassName="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 text-sm font-medium">Nginx <Badge tone="neutral">未安装</Badge></div>
+            <Button variant="primary" loading={busyAction} icon={Download} onClick={() => runAction('安装', api.installNginx)}>
+              {busyAction ? '安装中…' : '一键安装'}
+            </Button>
+          </Card>
+        ) : (
         <Card bodyClassName="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-4">
             <StatusBadge active={!!status?.running} />
@@ -808,14 +815,13 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
             </Button>
           </div>
         </Card>
-
+        )}
         {/* Sites Table */}
         <Card noPadding>
           {sites.length === 0 ? (
             <EmptyState
               icon={Globe}
               title="暂无反向代理站点"
-              description="暂无反向代理站点，点击右上角「新建反代站点」开始配置。"
               action={
                 <Button variant="primary" icon={Plus} onClick={openCreate}>
                   新建反代站点
@@ -1363,7 +1369,6 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
                   disabled={!isAdmin}
                   onChange={(v) => setForm({ ...form, autoAllowFirewall: v })}
                   label={`保存站点时自动放行未开放的端口（TCP ${formMissingPorts.join(', ')}）`}
-                  description="将在当前防火墙创建入站 TCP 允许规则，不覆盖其他系统策略。"
                 />
                 {!isAdmin && (
                   <Alert tone="warning" title="需要管理员权限">

@@ -1,5 +1,4 @@
 export interface AuthStatus {
-  requireSetupCode?: boolean;
   initialized: boolean;
   authenticated: boolean;
   username: string;
@@ -28,6 +27,7 @@ export interface PlatformCapabilities {
 }
 
 export interface Fail2BanPolicy {
+  ssh?: boolean;
   enabled: boolean;
   port: number;
   find: number;
@@ -37,6 +37,7 @@ export interface Fail2BanPolicy {
 }
 
 export interface Fail2BanStatus {
+  sshPolicy: Fail2BanPolicy;
   managed: boolean;
   policy: Fail2BanPolicy;
   installed: boolean;
@@ -185,6 +186,9 @@ export interface ListeningPort {
 }
 
 export interface SystemFirewallRule {
+  editId?: string;
+  family?: string;
+  remark?: string;
   name: string;
   displayName: string;
   enabled: boolean;
@@ -511,6 +515,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   capabilities: () => request<PlatformCapabilities>('/api/system/capabilities'),
   fail2banStatus: () => request<Fail2BanStatus>('/api/system/fail2ban'),
+  installFail2Ban: () => request<{ ok: boolean }>('/api/system/fail2ban/install', {
+    method: 'POST', headers: { 'X-MSP-Confirm': 'fail2ban' },
+  }),
   unbanFail2BanIP: (jail: string, ip: string) => request<{ ok: boolean }>('/api/system/fail2ban/unban', {
     method: 'POST',
     body: JSON.stringify({ jail, ip, confirm: true }),
@@ -521,10 +528,10 @@ export const api = {
   }),
   // Auth
   authStatus: () => request<AuthStatus>('/api/auth/status'),
-  setup: (username: string, password: string, code?: string) =>
+  setup: (username: string, password: string) =>
     request<{ ok: boolean; username: string }>('/api/auth/setup', {
       method: 'POST',
-      body: JSON.stringify({ username, password, code }),
+      body: JSON.stringify({ username, password }),
     }),
   login: (username: string, password: string) =>
     request<{ ok: boolean; username: string }>('/api/auth/login', {
@@ -695,9 +702,17 @@ export const api = {
     request<{ ok: boolean }>(`/api/firewall/rules/${id}`, { method: 'DELETE', headers: { 'X-MSP-Confirm': 'firewall' } }),
   listListeningPorts: () => request<{ items: ListeningPort[]; isAdmin: boolean }>('/api/firewall/ports'),
   listSystemFirewallRules: () => request<{ items: SystemFirewallRule[] }>('/api/firewall/system-rules'),
+  changeSystemRule: (id: string, rule?: Partial<FirewallRule>) =>
+    request<{ ok: boolean }>(`/api/firewall/system-rules/${encodeURIComponent(id)}`, {
+      method: rule ? 'PUT' : 'DELETE', headers: { 'X-MSP-Confirm': 'firewall' },
+      body: rule ? JSON.stringify(rule) : undefined,
+    }),
 
   // Nginx
   nginxStatus: () => request<NginxStatus>('/api/nginx/status'),
+  installNginx: () => request<NginxStatus>('/api/nginx/install', {
+    method: 'POST', headers: { 'X-MSP-Confirm': 'nginx' },
+  }),
   nginxStart: () => request<NginxStatus>('/api/nginx/start', { method: 'POST' }),
   nginxStop: () => request<NginxStatus>('/api/nginx/stop', { method: 'POST' }),
   nginxRestart: () => request<NginxStatus>('/api/nginx/restart', { method: 'POST' }),

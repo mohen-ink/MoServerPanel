@@ -1,90 +1,116 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, Save, Shield, Unlock } from 'lucide-react';
+import { Download, Play, RefreshCw, Save, Shield, Unlock } from 'lucide-react';
 import { api, BanEntry, Fail2BanPolicy, Fail2BanStatus } from '../api/client';
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, Loading, PageHeader, Switch, Table, TBody, Td, Th, THead, Tr, useConfirm, useToast } from '../components/UI';
+import { Alert, Badge, Button, Card, EmptyState, Field, Input, Loading, PageHeader, Switch, Table, TBody, Td, Th, THead, Tr, useToast } from '../components/UI';
+
+function Protection({ initial, busy, save }: {
+  initial: Fail2BanPolicy;
+  busy: boolean;
+  save: (policy: Fail2BanPolicy) => void;
+}) {
+  const [policy, setPolicy] = useState(initial);
+  useEffect(() => setPolicy(initial), [initial]);
+  return <Card title={policy.ssh ? 'SSH 防护' : '面板防护'}>
+    <form className="space-y-4" onSubmit={e => { e.preventDefault(); save(policy); }}>
+      <Switch checked={policy.enabled} onChange={enabled => setPolicy({...policy, enabled})} label="登录失败自动封禁" />
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="端口"><Input type="number" required min={1} max={65535} disabled={!policy.ssh}
+          value={policy.port} onChange={e => setPolicy({...policy, port: Number(e.target.value)})} /></Field>
+        <Field label="失败次数"><Input type="number" required min={1} max={1000} value={policy.retry} onChange={e => setPolicy({...policy, retry: Number(e.target.value)})} /></Field>
+        <Field label="统计时长（秒）"><Input type="number" required min={10} max={604800} value={policy.find} onChange={e => setPolicy({...policy, find: Number(e.target.value)})} /></Field>
+        <Field label="封禁时长（秒）"><Input type="number" required min={60} max={31536000} value={policy.ban} onChange={e => setPolicy({...policy, ban: Number(e.target.value)})} /></Field>
+      </div>
+      <Field label="白名单"><Input placeholder="IP 或网段，多个用空格分隔" value={policy.ignore} onChange={e => setPolicy({...policy, ignore: e.target.value})} /></Field>
+      <Button type="submit" variant="primary" icon={Save} disabled={busy}>保存</Button>
+    </form>
+  </Card>;
+}
 
 export const LinuxSecurityPage: React.FC = () => {
   const { showToast } = useToast();
-  const confirm = useConfirm();
   const [status, setStatus] = useState<Fail2BanStatus>();
-  const [policy, setPolicy] = useState<Fail2BanPolicy>();
   const [bans, setBans] = useState<BanEntry[]>([]);
   const [busy, setBusy] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [error, setError] = useState('');
 
   const refresh = useCallback(async () => {
     setBusy(true);
     try {
       const [result, local] = await Promise.all([api.fail2banStatus(), api.listBans('panel')]);
       setStatus(result);
-      setPolicy(result.policy);
       setBans(local.items ?? []);
-    } catch (error: any) {
-      showToast('error', error.message);
+      setError('');
+    } catch (err: any) {
+      setError(err.message);
     } finally {
       setBusy(false);
     }
-  }, [showToast]);
-
+  }, []);
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const apply = async (title: string, description: string, action: () => Promise<unknown>) => {
-    if (!await confirm({ title, description, danger: true, confirmText: '确认执行' })) return;
+  const apply = async (action: () => Promise<unknown>, message: string) => {
     setBusy(true);
+    setError('');
     try {
       await action();
-      showToast('success', '操作已完成');
+      showToast('success', message);
       await refresh();
-    } catch (error: any) {
-      showToast('error', error.message);
+    } catch (err: any) {
+      setError(err.message);
     } finally {
       setBusy(false);
     }
   };
-
+  const install = async () => {
+    setInstalling(true);
+    await apply(api.installFail2Ban, 'Fail2ban 已启动');
+    setInstalling(false);
+  };
+  const records = [
+    ...bans.map(ban => ({ source: '面板登录', ip: ban.target || ban.ip, unban: () => api.deleteBanById(ban.id!) })),
+    ...(status?.jailItems ?? []).flatMap(jail => jail.bannedIps.map(ip => ({
+      source: jail.name === 'mo-server-panel' ? '面板防护' : jail.name === 'sshd' ? 'SSH' : jail.name,
+      ip, unban: () => api.unbanFail2BanIP(jail.name, ip),
+    }))),
+  ];
   return (
     <div>
-      <PageHeader title="入侵防护" description="fail2ban 管理网络层封禁，面板登录限流独立生效。两者需分别解封。"
-        actions={<Button icon={RefreshCw} disabled={busy} onClick={refresh}>刷新</Button>} />
-      {!status && busy && <Loading text="正在读取防护状态…" />}
-      {status && <div className="space-y-4">
-        <Card title="fail2ban">
-          <div className="flex flex-wrap gap-3 items-center text-sm">
-            <Badge tone={status.active ? 'success' : 'warning'}>{status.active ? '运行中' : status.installed ? '状态不可用' : '未安装'}</Badge>
-            <span>{status.jails.length} 个 jail</span>
-            <span>面板防护：{status.managed ? `TCP ${status.policy.port}` : '未托管'}</span>
-          </div>
-          {!status.installed && <p className="mt-3 text-sm text-fg-2">可在服务器上运行 <code>sudo apt install fail2ban python3-systemd</code>，确认系统配置并启动 fail2ban 后刷新。面板不会自动启用 SSH 防护。</p>}
-          {status.error && <Alert tone="warning" title="部分防护状态不可用">{status.error}</Alert>}
-        </Card>
-        {status.active && policy && <Card title="面板专属 jail · mo-server-panel">
-          <div className="space-y-4">
-            <Switch checked={policy.enabled} onChange={enabled => setPolicy({...policy, enabled})} label="监控面板登录失败" description="使用 systemd 日志和当前面板端口，不修改其他 jail。通过本机隧道连接时不会封禁回环地址。" />
-            <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="统计窗口（秒）"><Input type="number" value={policy.find} onChange={event => setPolicy({...policy, find: Number(event.target.value)})} /></Field>
-              <Field label="失败次数"><Input type="number" value={policy.retry} onChange={event => setPolicy({...policy, retry: Number(event.target.value)})} /></Field>
-              <Field label="封禁时长（秒）"><Input type="number" value={policy.ban} onChange={event => setPolicy({...policy, ban: Number(event.target.value)})} /></Field>
+      <PageHeader title="入侵防护" actions={<Button icon={RefreshCw} disabled={busy} onClick={refresh}>刷新</Button>} />
+      <div className="space-y-4">
+        {error && <Alert tone="danger" title="操作失败">{error}</Alert>}
+        {!status && busy && <Loading />}
+        {status && <>
+          <Card bodyClassName="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex gap-3 items-center text-sm font-medium">
+              Fail2ban
+              <Badge tone={status.active ? 'success' : 'neutral'}>{status.active ? '运行中' : status.installed ? '未运行' : '未安装'}</Badge>
             </div>
-            <Field label="此 jail 的白名单（IP 或 CIDR，空格分隔）"><Input value={policy.ignore} onChange={event => setPolicy({...policy, ignore: event.target.value})} /></Field>
-            <Button variant="primary" icon={Save} disabled={busy} onClick={() => apply('应用面板防护策略？', '仅写入面板专属 filter 和 jail，校验后重载该 jail。请先确认管理地址已加入白名单。', () => api.saveJail(policy))}>保存并应用</Button>
-          </div>
-        </Card>}
-        <Card title="封禁记录" noPadding>
-          {!bans.length && !status.jailItems.length ? <EmptyState icon={Shield} title="暂无防护记录" description="面板限流及系统 jail 记录将在此显示。" /> : <Table>
-            <THead><tr><Th>来源</Th><Th>地址</Th><Th>操作</Th></tr></THead>
-            <TBody>
-              {bans.map(ban => <Tr key={ban.id}><Td>面板限流</Td><Td>{ban.target || ban.ip}</Td><Td>
-                {ban.id && <Button icon={Unlock} size="sm" disabled={busy} onClick={() => apply('解除面板限流？', `${ban.target || ban.ip} · 不影响 fail2ban。`, () => api.deleteBanById(ban.id!))}>解封</Button>}
-              </Td></Tr>)}
-              {status.jailItems.map(jail => (jail.bannedIps.length ? jail.bannedIps : ['']).map(ip => (
-                <Tr key={`${jail.name}:${ip}`}><Td>{jail.name}</Td><Td className="font-mono">{ip || '无封禁'}</Td><Td>
-                  {status.managed && jail.name === 'mo-server-panel' ? ip && <Button icon={Unlock} size="sm" disabled={busy}
-                    onClick={() => apply('解除 fail2ban 封禁？', `${ip} · 仅作用于 ${jail.name}。`, () => api.unbanFail2BanIP(jail.name, ip))}>解封</Button> : '系统托管 · 只读'}
-                </Td></Tr>
-              )))}
-            </TBody>
-          </Table>}
-        </Card>
-      </div>}
+            {!status.active && <Button variant="primary" disabled={busy} loading={installing} icon={status.installed ? Play : Download} onClick={install}>
+              {status.installed ? installing ? '启动中…' : '启动' : installing ? '安装中…' : '一键安装'}
+            </Button>}
+          </Card>
+          {status.active && <>
+            {status.error && <Alert tone="warning" title="读取失败">{status.error}</Alert>}
+            <div className="grid gap-4 lg:grid-cols-2">
+              {[status.policy, status.sshPolicy].map(policy => <Protection key={policy.ssh ? 'ssh' : 'panel'}
+                initial={policy} busy={busy} save={p => apply(() => api.saveJail(p), '策略已保存')} />)}
+            </div>
+          </>}
+          <Card title="封禁记录" noPadding>
+            {!records.length ? <EmptyState icon={Shield} title="暂无封禁记录" /> : <Table>
+              <THead><tr><Th>来源</Th><Th>IP 地址</Th><Th align="right">操作</Th></tr></THead>
+              <TBody>
+                {records.map(({source, ip, unban}, index) => <Tr key={index}>
+                  <Td>{source}</Td><Td className="font-mono">{ip}</Td><Td align="right">
+                    <Button icon={Unlock} size="sm" disabled={busy} onClick={() => apply(unban, '已解封')}>解封</Button>
+                  </Td>
+                </Tr>)}
+              </TBody>
+            </Table>}
+          </Card>
+        </>}
+      </div>
     </div>
   );
 };

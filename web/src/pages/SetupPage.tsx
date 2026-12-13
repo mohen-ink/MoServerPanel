@@ -4,8 +4,7 @@ import { api } from '../api/client';
 import { AuthLayout } from '../components/AuthLayout';
 import { Button, Field, Input, useToast } from '../components/UI';
 
-export const SetupPage: React.FC<{ requireCode?: boolean; onDone: (username: string) => void }> = ({ requireCode, onDone }) => {
-  const [code, setCode] = useState('');
+export const SetupPage: React.FC<{ onDone: (username: string) => void }> = ({ onDone }) => {
   const { showToast } = useToast();
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
@@ -24,7 +23,7 @@ export const SetupPage: React.FC<{ requireCode?: boolean; onDone: (username: str
     }
     setLoading(true);
     try {
-      const res = await api.setup(username.trim(), password, code);
+      const res = await api.setup(username.trim(), password);
       showToast('success', '管理员账号初始化完成！');
       onDone(res.username);
     } catch (err: any) {
@@ -37,9 +36,6 @@ export const SetupPage: React.FC<{ requireCode?: boolean; onDone: (username: str
   return (
     <AuthLayout title="初始化管理员账号" subtitle="设置 MoServerPanel 管理员账号">
       <form onSubmit={handleSubmit} className="space-y-5">
-        {requireCode && <Field label="本机初始化码" hint="请在服务器本机读取数据目录中的 store/setup-code。仅接受本机连接或 SSH 隧道。">
-          <Input type="password" autoComplete="off" required value={code} onChange={event => setCode(event.target.value)} />
-        </Field>}
         <Field label="管理员用户名">
           <Input
             icon={User}

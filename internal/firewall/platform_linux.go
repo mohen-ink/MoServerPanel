@@ -50,6 +50,14 @@ func DetectLinuxBackend() LinuxBackendInfo {
 
 func CanManageSystemFirewall() bool { return DetectLinuxBackend().Writable }
 
+func platformPorts() ([]ListeningPort, error) {
+	var ports []ListeningPort
+	if err := native.Call(context.Background(), "firewall-ports", nil, &ports, Control); err != nil {
+		return scanPorts()
+	}
+	return ports, nil
+}
+
 func tool(ctx context.Context, name string, args ...string) (string, error) {
 	path, err := exec.LookPath(name)
 	if err != nil {
@@ -96,6 +104,9 @@ func detect(ctx context.Context) (LinuxBackendInfo, error) {
 			return info, err
 		}
 		if strings.Contains(rules, "-A INPUT ") || strings.Contains(rules, "-P INPUT DROP") {
+			return LinuxBackendInfo{"iptables", true, true}, nil
+		}
+		if v6, e := tool(ctx, "ip6tables", "-S", "INPUT"); e == nil && (strings.Contains(v6, "-A INPUT ") || strings.Contains(v6, "-P INPUT DROP")) {
 			return LinuxBackendInfo{"iptables", true, true}, nil
 		}
 		info = LinuxBackendInfo{"iptables", false, true}
@@ -183,6 +194,9 @@ func validateRule(rule *config.FirewallRule, backend string) error {
 }
 
 func Control(ctx context.Context, req native.Request) (any, error) {
+	if req.Action == "firewall-ports" {
+		return scanPorts()
+	}
 	lock, err := os.OpenFile("/run/mo-server-panel-firewall.lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -203,6 +217,13 @@ func Control(ctx context.Context, req native.Request) (any, error) {
 	}
 	if req.Action == "firewall-list" {
 		return systemRules(ctx, info.Name)
+	}
+	if req.Action == "firewall-system" && info.Name == "iptables" {
+		var op SystemChange
+		if err := json.Unmarshal(req.Payload, &op); err != nil {
+			return nil, err
+		}
+		return nil, changeIPTablesInput(ctx, op)
 	}
 	var op change
 	if req.Action != "firewall-change" || json.Unmarshal(req.Payload, &op) != nil || op.Backend != info.Name || (op.Old == nil && op.Next == nil) {
@@ -246,12 +267,7 @@ func systemRules(ctx context.Context, backend string) ([]SystemRule, error) {
 	case "firewalld":
 		output, err = tool(ctx, "firewall-cmd", "--list-rich-rules")
 	case "iptables":
-		output, err = tool(ctx, "iptables", "-S", "INPUT")
-		if err == nil {
-			if v6, e := tool(ctx, "ip6tables", "-S", "INPUT"); e == nil {
-				output += "\n" + v6
-			}
-		}
+		return listIPTablesInput(ctx)
 	case "nftables":
 		output, err = nftSnapshot(ctx)
 	default:

@@ -48,106 +48,117 @@ const emptyForm = {
   remark: '',
 };
 
+type Rule = typeof emptyForm & { id: string; family?: string };
+
+function matchesPort(r: Rule, p: Pick<ListeningPort, 'protocol' | 'port'>) {
+  if (r.protocol !== 'Any' && r.protocol !== p.protocol) return false;
+  return r.port.split(',').some(part => {
+    const [low, high = low] = part.split('-').map(Number);
+    return p.port >= low && p.port <= high;
+  });
+}
+
+function Usage({ ports, rule }: { ports: ListeningPort[] | null; rule: Rule }) {
+  if (!ports) return <Badge tone="neutral">未知</Badge>;
+  const used = ports.filter(p => matchesPort(rule, p));
+  if (!used.length) return <Badge tone="neutral">未使用</Badge>;
+  const names = [...new Set(used.filter(p => p.pid > 0).map(p => p.processName).filter(Boolean))];
+  const detail = used.map(p => [p.protocol, p.port, p.processName, p.pid > 0 ? 'PID ' + p.pid : ''].join(' ')).join('\n');
+  return <span title={detail} className="whitespace-nowrap">
+    <Badge tone="success">已使用{names.length > 0 && `（${names[0]}${names.length > 1 ? ' +' + (names.length - 1) : ''}）`}</Badge>
+  </span>;
+}
+
 export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null }> = ({ capabilities }) => {
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
-  const [subTab, setSubTab] = useState<'managed' | 'ports' | 'system'>('managed');
+  const [subTab, setSubTab] = useState('rules');
   const [isAdmin, setIsAdmin] = useState(true);
-  const [rules, setRules] = useState<FirewallRule[]>([]);
-  const [ports, setPorts] = useState<ListeningPort[]>([]);
+  const [managed, setManaged] = useState<FirewallRule[]>([]);
+  const [ports, setPorts] = useState<ListeningPort[] | null>(null);
   const [sysRules, setSysRules] = useState<SystemFirewallRule[]>([]);
   const [sysSearch, setSysSearch] = useState('');
-  const [loading, setLoading] = useState(false);
-
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Rule | null>(null);
   const [form, setForm] = useState({ ...emptyForm });
   const [submitting, setSubmitting] = useState(false);
   const linux = capabilities?.os === 'linux';
   const ipBlock = linux && form.protocol === 'IP';
-  const backendLabel = linux
-    ? capabilities.firewallBackend || 'Linux 防火墙'
-    : 'Windows Defender 防火墙';
+  const ipTab = subTab === 'ip';
+  const backendLabel = linux ? capabilities.firewallBackend || 'Linux' : 'Windows Defender';
+  const rules: Rule[] = [...managed];
+  for (const r of sysRules) {
+    if (linux && r.editId) rules.push({
+      id: r.editId, family: r.family, name: '', remark: r.remark || '',
+      protocol: r.protocol, port: r.localPort, remoteAddress: r.remoteAddress,
+      action: r.action, enabled: r.enabled,
+    });
+  }
+  const portCount = rules.filter(r => r.protocol !== 'IP').length;
+  const query = search.trim().toLowerCase();
+  const visible = rules.filter(r => (r.protocol === 'IP') === ipTab && (!query ||
+    [r.name, r.remark, r.protocol, r.port, r.remoteAddress, r.family].join(' ').toLowerCase().includes(query)));
+  const other = sysRules.filter(r => !r.managed && !r.editId);
 
-  const loadManaged = async () => {
+  const refresh = async () => {
     setLoading(true);
-    try {
-      const res = await api.listFirewallRules();
-      setRules(res.items || []);
-      setIsAdmin(res.isAdmin);
-    } catch (err: any) {
-      showToast('error', err.message);
-    } finally {
-      setLoading(false);
-    }
+    const [list, sockets, system] = await Promise.allSettled([
+      api.listFirewallRules(), api.listListeningPorts(),
+      linux || subTab === 'system' ? api.listSystemFirewallRules() : Promise.resolve({ items: [] }),
+    ]);
+    if (list.status === 'fulfilled') {
+      setManaged(list.value.items || []);
+      setIsAdmin(list.value.isAdmin);
+    } else showToast('error', list.reason.message);
+    setPorts(sockets.status === 'fulfilled' ? sockets.value.items || [] : null);
+    if (sockets.status === 'rejected') showToast('error', sockets.reason.message);
+    setSysRules(system.status === 'fulfilled' ? system.value.items || [] : []);
+    if (system.status === 'rejected') showToast('error', system.reason.message);
+    setLoading(false);
   };
 
-  const loadPorts = async () => {
-    setLoading(true);
-    try {
-      const res = await api.listListeningPorts();
-      setPorts(res.items || []);
-      setIsAdmin(res.isAdmin);
-    } catch (err: any) {
-      showToast('error', err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadSystem = async () => {
-    setLoading(true);
-    try {
-      const res = await api.listSystemFirewallRules();
-      setSysRules(res.items || []);
-    } catch (err: any) {
-      showToast('error', err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (subTab === 'managed') loadManaged();
-    else if (subTab === 'ports') loadPorts();
-    else loadSystem();
-  }, [subTab]);
+  useEffect(() => { void refresh(); }, [linux, subTab === 'system']);
 
   const openCreate = (prefill?: Partial<typeof emptyForm>) => {
-    setEditingId(null);
-    setForm({ ...emptyForm, ...(prefill || {}) });
+    setEditing(null);
+    setForm({ ...emptyForm, ...(ipTab ? {protocol:'IP', port:'*', action:'Block', remoteAddress:''} : {}), ...prefill });
     setModalOpen(true);
   };
 
-  const openEdit = (r: FirewallRule) => {
-    setEditingId(r.id);
+  const openEdit = (r: Rule) => {
+    setEditing(r);
     setForm({
-      name: r.name,
-      protocol: r.protocol,
-      port: r.port,
-      action: r.action,
-      remoteAddress: r.remoteAddress || 'Any',
-      enabled: r.enabled,
-      remark: r.remark || '',
+      name: r.name, protocol: r.protocol, port: r.port, action: r.action,
+      remoteAddress: r.remoteAddress || 'Any', enabled: r.enabled, remark: r.remark || '',
     });
     setModalOpen(true);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (linux && !await confirmDialog({ title: '确认修改入站规则', description: `${form.protocol} ${form.port} · ${form.remoteAddress || 'Any'} · ${form.action}。请确认不会阻断 SSH 和面板连接。`, danger: true })) return;
+  const affectsAccess = (r: Rule) => {
+    const currentPort = Number(window.location.port || (location.protocol === 'https:' ? 443 : 80));
+    const management = ports?.filter(p => p.protocol === 'TCP' && /^(sshd|mo-server-panel)/i.test(p.processName)) ?? [];
+    return management.some(p => matchesPort(r, p)) || [currentPort, 22].some(port => matchesPort(r, {protocol:'TCP', port}));
+  };
+
+  const save = async (rule: Rule | null, data: typeof emptyForm, toggle = false) => {
+    const next = { ...data, id: rule?.id || '' };
+    if (linux && ((next.action === 'Block' && next.enabled && affectsAccess(next)) ||
+        (rule?.enabled && rule.action === 'Allow' && affectsAccess(rule) &&
+         (!next.enabled || next.action !== 'Allow' || rule.port !== next.port || rule.protocol !== next.protocol ||
+          rule.remoteAddress !== next.remoteAddress)))) {
+      if (!await confirmDialog({ title: '修改管理端口', description: '可能中断 SSH 或面板连接，继续吗？', danger: true })) return;
+    }
     setSubmitting(true);
     try {
-      if (editingId) {
-        await api.updateFirewallRule(editingId, form);
-        showToast('success', '防火墙规则已更新');
-      } else {
-        await api.createFirewallRule(form);
-        showToast('success', '防火墙规则已创建');
-      }
+      if (rule?.family) await api.changeSystemRule(rule.id, data);
+      else if (!rule) await api.createFirewallRule(data);
+      else if (toggle) await api.toggleFirewallRule(rule.id, data.enabled);
+      else await api.updateFirewallRule(rule.id, data);
+      showToast('success', '已保存');
       setModalOpen(false);
-      loadManaged();
-      if (subTab === 'ports') loadPorts();
+      await refresh();
     } catch (err: any) {
       showToast('error', err.message);
     } finally {
@@ -155,31 +166,20 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
     }
   };
 
-  const handleToggle = async (r: FirewallRule) => {
-    if (linux && !await confirmDialog({ title: `确认${r.enabled ? '禁用' : '启用'} ${r.name}？`, description: '请确认不会阻断 SSH 和面板连接。', danger: true })) return;
+  const handleDelete = async (r: Rule) => {
+    let target = r.protocol === 'IP' ? r.remoteAddress : `${r.protocol} ${r.port} · ${r.remoteAddress === 'Any' ? '所有 IP' : r.remoteAddress}`;
+    if (r.action === 'Allow' && r.enabled && affectsAccess(r)) target += '，可能中断管理连接。';
+    if (!await confirmDialog({title: '删除规则', description: target, confirmText: '删除', danger: true})) return;
+    setSubmitting(true);
     try {
-      await api.toggleFirewallRule(r.id, !r.enabled);
-      showToast('success', !r.enabled ? '规则已启用' : '规则已禁用');
-      loadManaged();
+      if (r.family) await api.changeSystemRule(r.id);
+      else await api.deleteFirewallRule(r.id);
+      showToast('success', '已删除');
+      await refresh();
     } catch (err: any) {
       showToast('error', err.message);
-    }
-  };
-
-  const handleDelete = async (r: FirewallRule) => {
-    const ok = await confirmDialog({
-      title: '删除防火墙规则',
-      description: `确认删除防火墙规则「${r.name}」(端口 ${r.port})？此操作不可撤销。`,
-      confirmText: '删除',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api.deleteFirewallRule(r.id);
-      showToast('success', '规则已删除');
-      loadManaged();
-    } catch (err: any) {
-      showToast('error', err.message);
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -194,130 +194,63 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
     );
   });
 
+  const addLabel = ipTab ? '封禁 IP' : '添加端口规则';
   return (
     <div>
-      <PageHeader
-        title={`端口通行（${backendLabel}）`}
-        description="可视化管理入站放行/拦截规则、查看本机监听端口与系统规则"
-        actions={
-          <>
-            <Button
-              variant="secondary"
-              disabled={loading}
-              onClick={() =>
-                subTab === 'managed'
-                  ? loadManaged()
-                  : subTab === 'ports'
-                    ? loadPorts()
-                    : loadSystem()
-              }
-            >
-              <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
-              刷新
-            </Button>
-            {linux && <Button icon={Shield} onClick={() => openCreate({protocol:'IP',port:'*',action:'Block',remoteAddress:''})}>封禁 IP</Button>}
-            <Button variant="primary" icon={Plus} onClick={() => openCreate()}>
-              添加端口规则
-            </Button>
-          </>
-        }
+      <PageHeader title="端口通行" extra={<Badge tone="neutral">{backendLabel}</Badge>}
+        actions={<>
+          <Button disabled={loading || submitting} onClick={refresh}>
+            <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} /> 刷新
+          </Button>
+          <Button variant="primary" icon={Plus} onClick={() => openCreate()}>{addLabel}</Button>
+        </>}
       />
-
       <div className="space-y-4">
         {!linux && <AdminBanner isAdmin={isAdmin} />}
-        {linux && <Card><div className="text-sm text-fg-2">当前后端：{backendLabel}。仅编辑本面板创建的规则。允许规则不代表端口公网可达，仍受其他链、默认策略和云安全组限制。{['ufw','firewalld'].includes(backendLabel) && ' 此后端请分条填写协议、端口段和来源。'}</div></Card>}
-
-        <Tabs
-          value={subTab}
-          onChange={(k) => setSubTab(k as 'managed' | 'ports' | 'system')}
-          items={[
-            { key: 'managed', label: '面板管理规则', icon: Shield, count: rules.length },
-            { key: 'ports', label: '本机监听端口与进程', icon: Radio },
-            { key: 'system', label: linux ? '后端规则快照' : '系统全部入站规则', icon: ShieldCheck },
-          ]}
-        />
-
-        {/* Tab 1: Managed Rules */}
-        {subTab === 'managed' && (
+        <Tabs value={subTab} onChange={tab => {setSubTab(tab); setSearch('');}} items={[
+          { key: 'rules', label: '端口规则', icon: Shield, count: portCount },
+          ...(linux ? [{key: 'ip', label: 'IP 规则', icon: ShieldCheck, count: rules.length - portCount}] : []),
+          { key: 'ports', label: '监听端口', icon: Radio },
+          ...(!linux ? [{key:'system', label:'系统入站规则', icon: ShieldCheck}] : []),
+        ]} />
+        {(subTab === 'rules' || ipTab) && <>
           <Card noPadding>
-            {loading && rules.length === 0 ? (
-              <Loading text="正在加载防火墙规则..." />
-            ) : rules.length === 0 ? (
-              <EmptyState
-                icon={Shield}
-                title="暂无面板管理的端口规则"
-                description="暂无面板管理的端口规则，点击右上角「添加端口规则」开始放行端口。"
-                action={
-                  <Button variant="primary" icon={Plus} onClick={() => openCreate()}>
-                    添加端口规则
-                  </Button>
-                }
-              />
+            {(rules.length > 0 || query) && <div className="p-4 max-w-sm">
+              <Input icon={Search} value={search} onChange={e => setSearch(e.target.value)}
+                placeholder={ipTab ? '搜索 IP、描述' : '搜索端口、协议、IP、描述'} />
+            </div>}
+            {loading && !visible.length ? <Loading /> : !visible.length ? (
+              <EmptyState icon={Shield} title={query ? '没有匹配的规则' : ipTab ? '暂无 IP 规则' : '暂无端口规则'}
+                action={!query && <Button variant="primary" icon={Plus} onClick={() => openCreate()}>{addLabel}</Button>} />
             ) : (
               <Table>
                 <THead>
                   <tr>
-                    <Th>规则名称</Th>
-                    <Th>协议</Th>
-                    <Th>端口</Th>
-                    <Th>策略</Th>
-                    <Th>来源 IP</Th>
-                    <Th>状态</Th>
-                    <Th>备注</Th>
-                    <Th align="right">操作</Th>
+                    {!ipTab && <><Th>协议</Th><Th>端口</Th><Th>状态</Th></>}
+                    <Th>策略</Th><Th>来源 IP</Th><Th>描述</Th><Th>启用</Th><Th align="right">操作</Th>
                   </tr>
                 </THead>
                 <TBody>
-                  {rules.map((r) => (
+                  {visible.map(r => (
                     <Tr key={r.id}>
-                      <Td className="font-medium text-fg">{r.name}</Td>
-                      <Td>
-                        <Badge tone="neutral">{r.protocol}</Badge>
+                      {!ipTab && <>
+                        <Td>{r.protocol === 'Any' ? 'TCP + UDP' : r.protocol}</Td>
+                        <Td className="font-mono tabular-nums">{r.port}</Td>
+                        <Td><Usage ports={ports} rule={r} /></Td>
+                      </>}
+                      <Td><Badge tone={r.action === 'Allow' ? 'success' : 'danger'}>{r.action === 'Allow' ? '允许' : '拒绝'}</Badge></Td>
+                      <Td className="font-mono text-[12.5px]">{!r.remoteAddress || r.remoteAddress === 'Any' ? '所有 IP' : r.remoteAddress}
+                        {r.family && <span className="ml-2 text-fg-3 text-xs">{r.family}</span>}
                       </Td>
-                      <Td className="font-mono text-[12.5px] font-semibold tabular-nums">
-                        {r.protocol === 'IP' ? '全部' : r.port}
+                      <Td className="max-w-[260px]">
+                        <div className="truncate" title={r.name || r.remark}>{r.name || r.remark || '—'}</div>
+                        {r.remark && r.name && r.remark !== r.name && <div className="truncate text-xs text-fg-2" title={r.remark}>{r.remark}</div>}
                       </Td>
-                      <Td>
-                        {r.action === 'Allow' ? (
-                          <Badge tone="success">允许放行</Badge>
-                        ) : (
-                          <Badge tone="danger">拒绝拦截</Badge>
-                        )}
-                      </Td>
-                      <Td className="font-mono text-[12.5px] text-fg-2">
-                        {r.remoteAddress || 'Any'}
-                      </Td>
-                      <Td>
-                        <button
-                          type="button"
-                          onClick={() => handleToggle(r)}
-                          className="cursor-pointer"
-                        >
-                          <StatusBadge
-                            active={r.enabled}
-                            activeText="已启用"
-                            inactiveText="已禁用"
-                          />
-                        </button>
-                      </Td>
-                      <Td className="text-fg-2 text-xs max-w-[200px] truncate">
-                        {r.remark || '-'}
-                      </Td>
-                      <Td align="right" className="whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1">
-                          <IconButton
-                            icon={Edit2}
-                            title="编辑"
-                            size="sm"
-                            onClick={() => openEdit(r)}
-                          />
-                          <IconButton
-                            icon={Trash2}
-                            title="删除"
-                            tone="danger"
-                            size="sm"
-                            onClick={() => handleDelete(r)}
-                          />
+                      <Td><Switch checked={r.enabled} disabled={submitting || loading} onChange={enabled => save(r, {...r, enabled}, true)} /></Td>
+                      <Td align="right">
+                        <div className="flex justify-end gap-1">
+                          <IconButton icon={Edit2} title="编辑" size="sm" disabled={submitting || loading} onClick={() => openEdit(r)} />
+                          <IconButton icon={Trash2} title="删除" tone="danger" size="sm" disabled={submitting || loading} onClick={() => handleDelete(r)} />
                         </div>
                       </Td>
                     </Tr>
@@ -326,18 +259,23 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
               </Table>
             )}
           </Card>
-        )}
+          {linux && !ipTab && other.length > 0 && <details className="border border-line rounded-xl bg-surface">
+            <summary className="cursor-pointer px-5 py-3 text-sm text-fg-2">其他系统规则（{other.length}）</summary>
+            <div className="overflow-auto max-h-72 border-t border-line">
+              {other.map((r,i) => <pre className="px-5 py-2 font-mono text-xs" key={i}>{r.family} {r.displayName}</pre>)}
+            </div>
+          </details>}
+        </>}
 
         {/* Tab 2: Listening Ports */}
         {subTab === 'ports' && (
           <Card noPadding>
-            {loading && ports.length === 0 ? (
+            {loading && !ports ? (
               <Loading text="正在扫描本机监听端口..." />
-            ) : ports.length === 0 ? (
+            ) : !ports ? <EmptyState icon={Radio} title="监听状态未知" /> : ports.length === 0 ? (
               <EmptyState
                 icon={Radio}
                 title="暂未检测到监听端口"
-                description="当前没有检测到正在监听的本机端口。"
               />
             ) : (
               <Table>
@@ -348,12 +286,14 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
                     <Th>端口</Th>
                     <Th>进程</Th>
                     <Th>PID</Th>
-                    <Th>面板放行状态</Th>
+                    <Th>放行规则</Th>
                     <Th align="right">快捷操作</Th>
                   </tr>
                 </THead>
                 <TBody>
-                  {ports.map((p, idx) => (
+                  {ports.map((p, idx) => {
+                    const allowed = p.managedAllow || rules.some(r => r.enabled && r.action === 'Allow' && matchesPort(r, p));
+                    return (
                     <Tr key={`${p.protocol}-${p.localAddr}-${p.port}-${idx}`}>
                       <Td>
                         <Badge tone="neutral">{p.protocol}</Badge>
@@ -375,14 +315,14 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
                       </Td>
                       <Td className="font-mono text-[12.5px] text-fg-2 tabular-nums">{p.pid}</Td>
                       <Td>
-                        {p.managedAllow ? (
+                        {allowed ? (
                           <StatusBadge active={true} activeText="已放行" />
                         ) : (
-                          <span className="text-xs text-fg-3">未在面板放行</span>
+                          <span className="text-xs text-fg-3">—</span>
                         )}
                       </Td>
                       <Td align="right" className="whitespace-nowrap">
-                        {!p.managedAllow && (
+                        {!allowed && (
                           <Button
                             size="sm"
                             variant="secondary"
@@ -402,7 +342,7 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
                         )}
                       </Td>
                     </Tr>
-                  ))}
+                  );})}
                 </TBody>
               </Table>
             )}
@@ -483,18 +423,18 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
       {/* Create / Edit Modal */}
       <Modal
         open={modalOpen}
-        title={ipBlock ? '手动封禁 IP · 全部协议和端口' : editingId ? '编辑端口规则' : '添加端口通行规则'}
+        title={ipBlock ? editing ? '编辑 IP 规则' : '封禁 IP' : editing ? '编辑端口规则' : '添加端口通行规则'}
         onClose={() => setModalOpen(false)}
       >
-        <form onSubmit={handleSave} className="space-y-4">
+        <form onSubmit={e => { e.preventDefault(); void save(editing, form); }} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Field label="规则名称" className="md:col-span-2">
+            {!editing?.family && <Field label="规则名称" className="md:col-span-2">
               <Input
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
                 placeholder="例如：放行 Web HTTPS"
               />
-            </Field>
+            </Field>}
 
             {!ipBlock && <><Field label="协议">
               <Select
@@ -503,17 +443,17 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
               >
                 <option value="TCP">TCP</option>
                 <option value="UDP">UDP</option>
-                {!['ufw','firewalld'].includes(backendLabel) && <option value="Any">TCP + UDP</option>}
+                {!editing?.family && !['ufw','firewalld'].includes(backendLabel) && <option value="Any">TCP + UDP</option>}
               </Select>
             </Field>
 
-            <Field label="动作策略">
+            <Field label="策略">
               <Select
                 value={form.action}
                 onChange={(e) => setForm({ ...form, action: e.target.value })}
               >
-                <option value="Allow">允许放行 (Allow)</option>
-                <option value="Block">拒绝拦截 (Block)</option>
+                <option value="Allow">允许</option>
+                <option value="Block">拒绝</option>
               </Select>
             </Field>
 
@@ -523,12 +463,12 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
                 required
                 value={form.port}
                 onChange={(e) => setForm({ ...form, port: e.target.value })}
-                placeholder="示例：80、443、8000-8010 或 80,443"
+                placeholder={editing?.family || ['ufw','firewalld'].includes(backendLabel) ? '80 或 8000-8010' : '80,443 或 8000-8010'}
               />
             </Field></>}
 
             <Field
-              label={ipBlock ? '来源 IP / CIDR · 长期生效，直到禁用或删除' : '来源 IP / CIDR（留空或 Any 表示全部）'}
+              label={ipBlock ? 'IP / CIDR' : '来源 IP / CIDR（留空或 Any 表示全部）'}
               className="md:col-span-2"
             >
               <Input
@@ -536,15 +476,15 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
                 value={form.remoteAddress}
                 required={ipBlock}
                 onChange={(e) => setForm({ ...form, remoteAddress: e.target.value })}
-                placeholder={ipBlock ? '192.0.2.10 或 192.0.2.0/24' : 'Any 或 192.168.1.0/24, 1.2.3.4'}
+                placeholder={editing?.family === 'IPv6' ? '2001:db8::/64' : '192.0.2.10 或 192.0.2.0/24'}
               />
             </Field>
 
-            <Field label="备注" className="md:col-span-2">
+            <Field label={editing?.family ? '描述' : '备注'} className="md:col-span-2">
               <Input
                 value={form.remark}
                 onChange={(e) => setForm({ ...form, remark: e.target.value })}
-                placeholder="可选备注说明"
+                placeholder="选填"
               />
             </Field>
           </div>
@@ -552,7 +492,7 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
           <Switch
             checked={form.enabled}
             onChange={(v) => setForm({ ...form, enabled: v })}
-            label="创建后立即启用此规则"
+            label="启用规则"
           />
 
           <ModalFooter>

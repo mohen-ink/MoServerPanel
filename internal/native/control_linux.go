@@ -53,7 +53,7 @@ func Serve(handle Handler) error {
 }
 
 func timeout(action string) time.Duration {
-	if action == "upgrade" {
+	if action == "upgrade" || action == "install-nginx" || action == "install-fail2ban" {
 		return 12 * time.Minute
 	}
 	return 20 * time.Second

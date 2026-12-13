@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# In a function Bash can report "main" even for a script piped to stdin.
 script_file=${BASH_SOURCE[0]:-}
 
 die() { printf '安装失败：%s\n' "$*" >&2; exit 1; }
 
-choose_listener() {
+choose_settings() {
   port=${MSP_PORT:-8900}
   addr=${MSP_ADDR:-127.0.0.1}
   if [[ -f "$data_dir/store/config.json" ]]; then
-    echo '检测到已有配置，保留原监听地址和端口。'
     addr=127.0.0.1
     port=8900
     return
   fi
 
-  # With curl | bash, standard input contains the script itself.
   if [[ ${MSP_NONINTERACTIVE:-0} != 1 ]] && { exec 3<>/dev/tty; } 2>/dev/null; then
     local answer
     if [[ -z ${MSP_PORT:-} ]]; then
@@ -24,13 +21,20 @@ choose_listener() {
       port=${answer:-8900}
     fi
     if [[ -z ${MSP_ADDR:-} ]]; then
-      read -r -u 3 -p '监听方式 [1] 仅本机  [2] 所有网卡（可能暴露到公网，HTTP 未加密）：' answer || die '已取消'
+      read -r -u 3 -p '监听地址 [1] 仅本机  [2] 所有网卡：' answer || die '已取消'
       case "$answer" in
         ''|1) addr=127.0.0.1 ;;
         2) addr=0.0.0.0 ;;
         *) die '监听方式请选择 1 或 2' ;;
       esac
     fi
+    local LC_ALL=C
+    while true; do
+      IFS= read -rs -u 3 -p '管理员密码（回车随机生成）：' password || die '已取消'
+      printf '\n' >&3
+      if [[ -z "$password" ]] || (( ${#password} >= 8 && ${#password} <= 72 )); then break; fi
+      printf '密码长度为 8 到 72 字节\n' >&3
+    done
     exec 3>&-
   fi
   [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || die '端口必须为 1 到 65535 的整数'
@@ -41,23 +45,18 @@ choose_listener() {
 }
 
 show_access() {
-  printf '\n%s 安装成功，服务已启动并设置开机自启。\n' "$version"
-  printf '运行账号：%s\n数据目录：%s\n监听地址：%s:%s\n' "$run_user" "$data_dir" "$addr" "$port"
+  local host=$addr
+  printf '\n%s 安装完成\n' "$version"
   if [[ "$addr" == 0.0.0.0 ]]; then
-    echo "初始化后可通过 http://<服务器IP>:$port 访问。未修改防火墙，公网访问请配置 HTTPS。"
+    host=$(hostname -I 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i ~ /^[0-9.]+$/) {print $i; exit}}') || host=''
+    printf '监听地址：0.0.0.0:%s\n' "$port"
   fi
-  if [[ "$addr" == 127.0.0.1 || "$addr" == 0.0.0.0 ]]; then
-    echo "可在本地电脑执行：ssh -N -L $port:127.0.0.1:$port $run_user@<服务器地址>"
-    echo "保持 SSH 连接，在浏览器打开 http://127.0.0.1:$port/"
+  printf '面板地址：http://%s:%s/\n' "${host:-服务器IP}" "$port"
+  if [[ -n "$password" ]]; then
+    printf '账号：admin\n密码：%s\n' "$password"
+  else
+    printf '账号和密码未变\n'
   fi
-  if [[ -f "$data_dir/store/setup-code" ]]; then
-    printf '首次初始化仅允许本机或 SSH 隧道访问。在服务器查看一次性确认码：cat %q\n' "$data_dir/store/setup-code"
-  fi
-  local prefix=''
-  if [[ "$run_uid" != 0 ]]; then prefix='sudo '; fi
-  echo "查看状态：${prefix}mo-server-panel service status"
-  echo "服务管理：${prefix}mo-server-panel service restart（也可使用 stop 或 start）"
-  echo "查看日志：${prefix}journalctl -u mo-server-panel.service -n 100 --no-pager"
 }
 
 main() {
@@ -65,7 +64,7 @@ main() {
   (( $# <= 1 )) || die '用法：bash install-linux.sh [本地程序路径]'
   local arch asset script_dir source_binary=${1:-} run_uid run_gid
   local install_path=/usr/local/bin/mo-server-panel
-  local run_user=${SUDO_USER:-$(id -un)} data_dir=${MSP_DATA_DIR:-} addr port version listener
+  local run_user=${SUDO_USER:-$(id -un)} data_dir=${MSP_DATA_DIR:-} addr port version result password=''
   run_uid=$(id -u -- "$run_user") || die "账号不存在：$run_user"
   run_gid=$(id -g -- "$run_user")
   case "$(uname -m)" in
@@ -74,7 +73,6 @@ main() {
     *) die '仅支持 Linux AMD64 或 ARM64' ;;
   esac
   asset="mo-server-panel-linux-$arch"
-  # Only a script run from a file may auto-select a local binary.
   if [[ $# == 0 && -n "$script_file" ]]; then
     script_dir="$(cd -- "$(dirname -- "$script_file")" && pwd)"
     if [[ -f "$script_dir/$asset" ]]; then
@@ -90,7 +88,7 @@ main() {
   data_dir=${data_dir:-/var/lib/mo-server-panel}
   [[ "$data_dir" == /* && "$data_dir" != / && ! -L "$data_dir" && "$data_dir" != *$'\n'* ]] || die '数据目录无效'
   printf 'MoServerPanel · Linux %s · 运行账号 %s\n' "$arch" "$run_user"
-  choose_listener
+  choose_settings
 
   install -d -m 0755 /usr/local/bin /etc/mo-server-panel
   temp=$(mktemp /usr/local/bin/.mo-server-panel.XXXXXX)
@@ -107,16 +105,17 @@ main() {
   fi
   version=$("$temp" version) || die '无法运行所选程序'
   [[ "$version" == 'MoServerPanel v'* ]] || die '无法识别程序版本'
-  [[ "$("$temp" --help)" == *' init-listener '* ]] || die "$version 不支持当前安装方式，请使用配套版本"
-  echo "$version"
+  [[ "$("$temp" --help)" == *'--password-stdin'* ]] || die "$version 不支持安装时设置密码"
   if [[ ! -d "$data_dir" ]]; then
     install -d -m 0700 -o "$run_uid" -g "$run_gid" "$data_dir"
   fi
   local -a as_user=()
   if [[ "$run_uid" != 0 ]]; then as_user=(runuser -u "$run_user" --); fi
   "${as_user[@]}" test -w "$data_dir" || die "账号 $run_user 无法写入 $data_dir，请检查目录权限"
-  listener=$("${as_user[@]}" "$temp" init-listener --data-dir "$data_dir" --addr "$addr" --port "$port") || die '读取或初始化面板配置失败'
-  read -r addr port <<< "$listener"
+  result=$("${as_user[@]}" "$temp" init-listener --data-dir "$data_dir" --addr "$addr" --port "$port" --password-stdin <<< "$password") || die '初始化面板失败'
+  read -r addr port <<< "$result"
+  password=''
+  if [[ "$result" == *$'\n'* ]]; then password=${result#*$'\n'}; fi
 
   local backup=false
   if [[ -f "$install_path" ]]; then
@@ -125,6 +124,7 @@ main() {
   fi
   mv -fT -- "$temp" "$install_path"
   if ! "$install_path" service install --data-dir "$data_dir" || ! sleep 3 || ! systemctl is-active --quiet mo-server-panel.service; then
+    if [[ -n "$password" ]]; then printf '账号：admin\n密码：%s\n' "$password"; fi
     if [[ "$backup" == true ]]; then
       echo '服务启动失败，正在恢复上一个版本。' >&2
       mv -fT -- "$install_path.old" "$install_path"

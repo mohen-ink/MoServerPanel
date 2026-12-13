@@ -62,7 +62,7 @@ func NewServer(
 		updater:          updaterMgr,
 		mux:              http.NewServeMux(),
 	}
-	if requireSetupCode {
+	if limitLocalLogin {
 		s.localLimiter = auth.NewRateLimiter(5, time.Minute, time.Minute)
 	}
 	s.registerRoutes()
@@ -75,7 +75,6 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/system/capabilities", s.handleCapabilities)
-	s.registerPlatformRoutes()
 	// Auth (public)
 	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	s.mux.HandleFunc("POST /api/auth/setup", s.handleAuthSetup)
@@ -132,6 +131,7 @@ func (s *Server) registerRoutes() {
 			handler(w, r)
 		})))
 	}
+	s.registerPlatformRoutes(registerFirewall)
 	registerFirewall("POST /api/nginx/sites/{id}/allow-firewall", s.handleAllowNginxSiteFirewall)
 	registerFirewall("GET /api/firewall/rules", s.handleListFirewallRules)
 	registerFirewall("POST /api/firewall/rules", s.handleCreateFirewallRule)

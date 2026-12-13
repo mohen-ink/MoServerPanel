@@ -27,7 +27,7 @@ func (s PlatformServices) embeddedPort() int {
 	return 0
 }
 
-const requireSetupCode = false
+const limitLocalLogin = false
 const requireFirewallConfirmation = false
 
 func defaultListenAddr() string { return "0.0.0.0" }
@@ -40,9 +40,7 @@ func platformCapabilityDetails() (string, bool, string) {
 	return "windows-defender-firewall", security.NewCOMFirewallBackend().Status().ActiveEnabled, "windows-security-audit"
 }
 
-func (s *Server) validSetup(_ *http.Request, _ string) bool { return !s.authMgr.IsInitialized() }
-
-func (s *Server) registerPlatformRoutes() {
+func (s *Server) registerPlatformRoutes(_ func(string, http.HandlerFunc)) {
 	s.mux.Handle("GET /api/ssh/status", s.requireAuth(http.HandlerFunc(s.handleSSHStatus)))
 	s.mux.Handle("PUT /api/ssh/config", s.requireAuth(http.HandlerFunc(s.handleSSHUpdateConfig)))
 	s.mux.Handle("POST /api/ssh/start", s.requireAuth(http.HandlerFunc(s.handleSSHStart)))

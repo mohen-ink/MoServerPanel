@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -16,36 +14,22 @@ import (
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
-func TestLocalSetupAndSecurityRoutes(t *testing.T) {
+func TestSetupAndSecurityRoutes(t *testing.T) {
 	store, err := config.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.PrepareSetupCode(); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(store.StoreDir(), "setup-code")
-	code, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	manager := auth.NewManager(store, auth.NewRateLimiter(5, 0, 0))
 	handler := NewServer("test", store, manager, nil, nil, nil, nil, PlatformServices{}, nil, nil).Handler()
-	for _, test := range []struct {
-		peer, code string
-		want       int
-	}{{"192.0.2.1:99", string(code), 403}, {"127.0.0.1:99", "", 403}, {"[::1]:99", string(code), 200}, {"127.0.0.1:99", string(code), 403}} {
-		body, _ := json.Marshal(map[string]string{"username": "admin", "password": "local-test-only", "code": test.code})
+	for _, want := range []int{http.StatusOK, http.StatusForbidden} {
+		body, _ := json.Marshal(map[string]string{"username": "admin", "password": "local-test-only"})
 		req := httptest.NewRequest("POST", "/api/auth/setup", bytes.NewReader(body))
-		req.RemoteAddr = test.peer
+		req.RemoteAddr = "192.0.2.1:99"
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
-		if rec.Code != test.want {
-			t.Fatalf("setup %s: %d expected %d", test.peer, rec.Code, test.want)
+		if rec.Code != want {
+			t.Fatalf("setup: %d expected %d", rec.Code, want)
 		}
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Error("setup code retained")
 	}
 	for _, route := range []string{"/api/system/fail2ban", "/api/security/bans"} {
 		rec := httptest.NewRecorder()

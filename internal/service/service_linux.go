@@ -88,11 +88,17 @@ func Install(port int, dataDir string) error {
 	if !filepath.IsAbs(dataDir) || strings.ContainsAny(dataDir, "\r\n$") {
 		return errors.New("数据目录必须为绝对路径")
 	}
+	bounds := "CAP_NET_BIND_SERVICE"
+	if uid == 0 {
+		// A root Nginx master has to hand its temp directories to the worker,
+		// drop the worker's privileges and signal it on reload.
+		bounds += " CAP_CHOWN CAP_SETGID CAP_SETUID CAP_KILL"
+	}
 	unit := "[Unit]\nDescription=" + Description + "\nAfter=network-online.target\nWants=network-online.target\n\n" +
 		"After=mo-server-panel-control.socket nftables.service ufw.service firewalld.service\nWants=mo-server-panel-control.socket\n" +
 		"[Service]\nType=simple\nUser=" + identity + "\nEnvironment=MSP_USE_CONTROL_SOCKET=1\nExecStart=" + command + "\nRestart=on-failure\nRestartSec=5s\n" +
 		"NoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadWritePaths=" + systemdQuote(dataDir) + "\n" +
-		"AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n"
+		"AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=" + bounds + "\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n"
 	socket := "[Unit]\nDescription=MoServerPanel control socket\n[Socket]\nListenStream=" + native.Socket + "\nSocketUser=" + identity + "\nSocketMode=0600\nAccept=yes\nRemoveOnStop=yes\nMaxConnections=8\n[Install]\nWantedBy=sockets.target\n"
 	helper := "[Unit]\nDescription=MoServerPanel system control\n[Service]\nExecStart=" + systemdQuote(exe) + " system-control\nStandardInput=socket\nStandardOutput=socket\nStandardError=journal\nRuntimeMaxSec=13min\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectHome=yes\nUMask=0077\n"
 	for path, contents := range map[string]string{unitPath: unit, controlSocket: socket, controlService: helper} {

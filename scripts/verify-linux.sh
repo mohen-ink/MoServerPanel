@@ -11,7 +11,7 @@ if [[ ${1:-} == --foreground ]]; then
   pid=$!
   trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
   curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8900/api/system/capabilities | grep -q '"os":"linux"'
-  test "$(stat -c %a "$data/store/setup-code")" = 600
+  test ! -e "$data/store/setup-code"
   sleep 5
   start=$(awk '{print $14+$15}' "/proc/$pid/stat")
   sleep 30
@@ -23,12 +23,13 @@ if [[ ${1:-} == --foreground ]]; then
   exit 0
 fi
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ! -e /usr/local/bin/mo-server-panel ]]
-sudo bash install-linux.sh
+sudo MSP_NONINTERACTIVE=1 bash install-linux.sh > /dev/null
 sudo systemctl is-enabled mo-server-panel.service
 sudo systemctl is-active mo-server-panel-control.socket
 curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:8900/api/system/capabilities | jq -e '.os == "linux" and .features.selfUpdate and (.features.rdp | not)'
+curl -fsS http://127.0.0.1:8900/api/auth/status | jq -e '.initialized'
 sudo touch /var/lib/mo-server-panel/retained
-sudo bash install-linux.sh
+sudo MSP_NONINTERACTIVE=1 bash install-linux.sh > /dev/null
 sudo mo-server-panel service restart
 sudo mo-server-panel service status
 sudo bash uninstall-linux.sh --confirm

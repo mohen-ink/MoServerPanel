@@ -29,6 +29,9 @@ var (
 )
 
 type SystemRule struct {
+	EditID        string `json:"editId,omitempty"`
+	Family        string `json:"family,omitempty"`
+	Remark        string `json:"remark,omitempty"`
 	Name          string `json:"name"`
 	DisplayName   string `json:"displayName"`
 	Enabled       bool   `json:"enabled"`

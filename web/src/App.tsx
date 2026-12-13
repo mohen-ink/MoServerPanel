@@ -110,7 +110,6 @@ export default function App() {
   if (!auth.initialized) {
     return (
       <SetupPage
-        requireCode={auth.requireSetupCode}
         onDone={(username) =>
           setAuth({ ...auth, initialized: true, authenticated: true, username })
         }

@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/mohen-ink/MoServerPanel/internal/native"
@@ -19,6 +21,7 @@ import (
 
 const panelJail = "mo-server-panel"
 const jailFile = "/etc/fail2ban/jail.d/mo-server-panel.local"
+const sshFile = "/etc/fail2ban/jail.d/zz-mo-server-panel-sshd.local"
 const filterFile = "/etc/fail2ban/filter.d/mo-server-panel.conf"
 const owner = "# Managed by MoServerPanel v1\n"
 const filterData = owner + `[Definition]
@@ -28,6 +31,7 @@ journalmatch = _SYSTEMD_UNIT=mo-server-panel.service
 `
 
 type JailPolicy struct {
+	SSH     bool   `json:"ssh,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Port    int    `json:"port"`
 	Find    int    `json:"find"`
@@ -48,6 +52,7 @@ type Fail2BanStatus struct {
 	Jails     []string     `json:"jails"`
 	JailItems []JailStatus `json:"jailItems"`
 	Policy    JailPolicy   `json:"policy"`
+	SSHPolicy JailPolicy   `json:"sshPolicy"`
 	Error     string       `json:"error,omitempty"`
 }
 
@@ -63,11 +68,56 @@ func LinuxFail2BanStatus(ctx context.Context) Fail2BanStatus {
 	return status
 }
 
+func HasPanelJail(ctx context.Context) bool {
+	var managed bool
+	return native.Call(ctx, "jail-active", nil, &managed, Control) == nil && managed
+}
+
+func currentSSHPolicy(ctx context.Context, active bool) JailPolicy {
+	p := JailPolicy{SSH: true, Enabled: active, Port: 22, Find: 600, Retry: 5, Ban: 600}
+	if out, err := native.Command(ctx, "sshd", "-T").Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if raw, ok := strings.CutPrefix(line, "port "); ok {
+				if port, err := strconv.Atoi(raw); err == nil && port > 0 && port <= 65535 {
+					p.Port = port
+					break
+				}
+			}
+		}
+	}
+	if !active {
+		return p
+	}
+	for key, dest := range map[string]*int{"findtime": &p.Find, "maxretry": &p.Retry, "bantime": &p.Ban} {
+		if value, err := client(ctx, "get", "sshd", key); err == nil {
+			if n, err := strconv.Atoi(value); err == nil {
+				*dest = n
+			}
+		}
+	}
+	if text, err := client(ctx, "get", "sshd", "ignoreip"); err == nil {
+		var ips []string
+		for _, word := range strings.Fields(text) {
+			if word == "127.0.0.0/8" || word == "::1" {
+				continue
+			}
+			if value, _, err := NormalizeTarget(word); err == nil {
+				ips = append(ips, value)
+			}
+		}
+		p.Ignore = strings.Join(ips, " ")
+	}
+	return p
+}
+
 func ConfigureJail(ctx context.Context, policy JailPolicy) error {
 	return native.Call(ctx, "jail-policy", policy, nil, Control)
 }
-func UnbanLinuxFail2BanIP(ctx context.Context, address string) error {
-	return native.Call(ctx, "jail-unban", address, nil, Control)
+
+type unbanRequest struct{ Jail, IP string }
+
+func UnbanLinuxFail2BanIP(ctx context.Context, jail, address string) error {
+	return native.Call(ctx, "jail-unban", unbanRequest{jail, address}, nil, Control)
 }
 
 func client(ctx context.Context, args ...string) (string, error) {
@@ -119,8 +169,8 @@ func parseFail2BanIPs(output string) []string {
 	return addresses
 }
 
-func managedPolicy() (JailPolicy, bool) {
-	data, err := os.ReadFile(jailFile)
+func managedPolicy(path string) (JailPolicy, bool) {
+	data, err := os.ReadFile(path)
 	var policy JailPolicy
 	if err != nil || !strings.HasPrefix(string(data), owner+"# ") {
 		return policy, false
@@ -130,8 +180,14 @@ func managedPolicy() (JailPolicy, bool) {
 		return policy, false
 	}
 	expected, err := renderJail(policy)
+	if policy.SSH != (path == sshFile) || err != nil || string(data) != expected {
+		return JailPolicy{}, false
+	}
+	if policy.SSH {
+		return policy, true
+	}
 	filter, filterErr := os.ReadFile(filterFile)
-	return policy, err == nil && string(data) == expected && filterErr == nil && string(filter) == filterData
+	return policy, filterErr == nil && string(filter) == filterData
 }
 
 func Control(ctx context.Context, req native.Request) (any, error) {
@@ -147,17 +203,20 @@ func Control(ctx context.Context, req native.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy, owned := managedPolicy()
+	policy, owned := managedPolicy(jailFile)
+	ssh, sshOwned := managedPolicy(sshFile)
 	status := Fail2BanStatus{Installed: true, Active: true, Jails: parseJails(summary), JailItems: []JailStatus{}, Policy: policy}
-	present := false
-	for _, name := range status.Jails {
-		if name == panelJail {
-			present = true
-		}
-	}
+	present := slices.Contains(status.Jails, panelJail)
 	status.Managed = owned && present && policy.Enabled
 	switch req.Action {
+	case "jail-active":
+		return status.Managed, nil
 	case "jails":
+		if !sshOwned {
+			ssh = currentSSHPolicy(ctx, slices.Contains(status.Jails, "sshd"))
+		}
+		ssh.Enabled = slices.Contains(status.Jails, "sshd")
+		status.SSHPolicy = ssh
 		for index, name := range status.Jails {
 			if index >= 32 {
 				status.Error = "最多展示前 32 个 jail 的详情"
@@ -172,15 +231,15 @@ func Control(ctx context.Context, req native.Request) (any, error) {
 		}
 		return status, nil
 	case "jail-unban":
-		var value string
-		if !status.Managed || json.Unmarshal(req.Payload, &value) != nil {
-			return nil, errors.New("只能解封面板托管 jail 的地址")
+		var value unbanRequest
+		if json.Unmarshal(req.Payload, &value) != nil || !jailName.MatchString(value.Jail) || !slices.Contains(status.Jails, value.Jail) {
+			return nil, errors.New("防护规则不存在")
 		}
-		addr, err := netip.ParseAddr(value)
+		addr, err := netip.ParseAddr(value.IP)
 		if err != nil || addr.Zone() != "" {
 			return nil, errors.New("需要单个 IP 地址")
 		}
-		result, err := client(ctx, "set", panelJail, "unbanip", addr.Unmap().String())
+		result, err := client(ctx, "set", value.Jail, "unbanip", addr.Unmap().String())
 		if err != nil {
 			return nil, err
 		}
@@ -192,6 +251,9 @@ func Control(ctx context.Context, req native.Request) (any, error) {
 		var next JailPolicy
 		if json.Unmarshal(req.Payload, &next) != nil {
 			return nil, errors.New("策略格式错误")
+		}
+		if next.SSH {
+			return nil, applyPolicy(ctx, next, sshOwned)
 		}
 		if !owned && present {
 			return nil, errors.New("同名 jail 已存在，拒绝接管")
@@ -218,7 +280,11 @@ func renderJail(policy JailPolicy) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(owner+"# %s\n[mo-server-panel]\nenabled = %t\nbackend = systemd\nfilter = mo-server-panel\nport = %d\nprotocol = tcp\nusedns = no\nfindtime = %d\nmaxretry = %d\nbantime = %d\nignoreip = 127.0.0.0/8 ::1 %s\n", metadata, policy.Enabled, policy.Port, policy.Find, policy.Retry, policy.Ban, policy.Ignore), nil
+	name := panelJail
+	if policy.SSH {
+		name = "sshd"
+	}
+	return fmt.Sprintf(owner+"# %s\n[%s]\nenabled = %t\nbackend = systemd\nfilter = %s\nport = %d\nprotocol = tcp\nusedns = no\nfindtime = %d\nmaxretry = %d\nbantime = %d\nignoreip = 127.0.0.0/8 ::1 %s\n", metadata, name, policy.Enabled, name, policy.Port, policy.Find, policy.Retry, policy.Ban, policy.Ignore), nil
 }
 
 func replaceConfig(path string, data []byte) error {
@@ -242,15 +308,23 @@ func replaceConfig(path string, data []byte) error {
 }
 
 func applyPolicy(ctx context.Context, next JailPolicy, owned bool) error {
+	path, target := jailFile, panelJail
+	if next.SSH {
+		path, target = sshFile, "sshd"
+	}
 	data, err := renderJail(next)
 	if err != nil {
 		return err
 	}
 	var previous []byte
 	if owned {
-		previous, err = os.ReadFile(jailFile)
+		previous, err = os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+	} else if next.SSH {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("SSH 策略文件已存在")
 		}
 	} else {
 		for _, path := range []string{filterFile, jailFile} {
@@ -265,32 +339,27 @@ func applyPolicy(ctx context.Context, next JailPolicy, owned bool) error {
 			return err
 		}
 	}
-	if err = replaceConfig(jailFile, []byte(data)); err == nil {
+	if err = replaceConfig(path, []byte(data)); err == nil {
 		_, err = client(ctx, "-t")
 	}
 	if err == nil {
-		_, err = client(ctx, "reload", panelJail)
+		_, err = client(ctx, "reload")
 	}
 	if err == nil {
 		output, check := client(ctx, "status")
 		err = check
-		active := false
-		for _, name := range parseJails(output) {
-			if name == panelJail {
-				active = true
-			}
-		}
+		active := slices.Contains(parseJails(output), target)
 		if active != next.Enabled {
-			err = errors.New("fail2ban 未应用面板 jail")
+			err = errors.New("fail2ban 未应用防护策略")
 		}
 	}
 	if err == nil {
 		return nil
 	}
-	rollback := replaceConfig(jailFile, previous)
-	if !owned {
+	rollback := replaceConfig(path, previous)
+	if !owned && !next.SSH {
 		rollback = errors.Join(rollback, replaceConfig(filterFile, nil))
 	}
-	_, reload := client(ctx, "reload", panelJail)
+	_, reload := client(ctx, "reload")
 	return errors.Join(err, rollback, reload)
 }

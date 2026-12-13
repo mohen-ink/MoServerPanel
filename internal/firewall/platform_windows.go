@@ -12,6 +12,8 @@ import (
 
 func CanManageSystemFirewall() bool { return sysinfo.IsElevated() }
 
+func platformPorts() ([]ListeningPort, error) { return scanPorts() }
+
 const allowIPBlock = false
 
 func (m *Manager) replaceRule(ctx context.Context, old, next *config.FirewallRule) error {

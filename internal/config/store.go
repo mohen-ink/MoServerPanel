@@ -68,30 +68,6 @@ func (s *Store) StoreDir() string {
 	return filepath.Join(s.dataDir, "store")
 }
 
-func (s *Store) PrepareSetupCode() error {
-	code, err := randomHex(24)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(s.StoreDir(), "setup-code")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if errors.Is(err, os.ErrExist) {
-		stat, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if !stat.Mode().IsRegular() || stat.Size() != 49 || stat.Mode().Perm()&0077 != 0 {
-			return errors.New("初始化码文件无效，请在本机检查权限")
-		}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	_, err = file.WriteString(code + "\n")
-	return errors.Join(err, file.Close())
-}
-
 func (s *Store) CertsDir() string {
 	return filepath.Join(s.dataDir, "certs")
 }
