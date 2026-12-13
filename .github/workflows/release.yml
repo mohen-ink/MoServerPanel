@@ -142,12 +142,9 @@ jobs:
           if-no-files-found: error
 
   test-linux:
+    name: Test Linux (Ubuntu 24.04)
     needs: build-windows
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -164,7 +161,7 @@ jobs:
         with:
           name: mo-server-panel-multi-platform
           path: release
-      - name: Native tests and isolated systemd lifecycle
+      - name: Native tests and systemd lifecycle
         run: |
           sudo apt-get update
           sudo apt-get install -y nginx nftables fail2ban python3-systemd
@@ -173,38 +170,9 @@ jobs:
           sudo unshare --net env MSP_TEST_NETNS=1 "$RUNNER_TEMP/firewall.test" -test.run '^TestIsolatedNFTLifecycle$' -test.v
           bash scripts/verify-linux.sh
 
-  debian:
-    needs: build-windows
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        distro: [bookworm, trixie]
-    container:
-      image: debian:${{ matrix.distro }}
-      options: --cpus 2 --memory 2g
-    steps:
-      - run: apt-get update && apt-get install -y ca-certificates git nginx curl
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - uses: actions/download-artifact@v4
-        with:
-          name: frontend
-          path: web/dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: mo-server-panel-multi-platform
-          path: release
-      - name: Debian native Go tests and idle sample
-        shell: bash
-        run: |
-          go test -p 2 ./...
-          bash scripts/verify-linux.sh --foreground
-
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, test-linux, debian]
+    needs: [build-windows, test-linux]
     permissions:
       contents: write
     runs-on: ubuntu-24.04

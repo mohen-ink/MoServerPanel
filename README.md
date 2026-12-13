@@ -146,7 +146,7 @@ sudo journalctl -u mo-server-panel.service -n 100 --no-pager
 
 仓库已配置 [.github/workflows/release.yml](.github/workflows/release.yml)，支持 Windows / Linux（AMD64 & ARM64）三端构建与自动化测试：
 
-* **推送版本 Tag 自动发版**：推送 `v*` 标签且 Windows / Ubuntu / Debian 测试全部通过后，自动发布三个二进制、Linux 安装/卸载脚本与 `SHA256SUMS.txt`。
+* **推送版本 Tag 自动发版**：推送 `v*` 标签且 Windows 与 Linux 测试全部通过后，自动发布三个二进制、Linux 安装/卸载脚本与 `SHA256SUMS.txt`。
 * **手动触发测试构建**：在 GitHub 仓库 **Actions → Build & Release → Run workflow** 中可手动触发构建与测试并下载产物（不会发布 Release）。
 
 ```powershell
