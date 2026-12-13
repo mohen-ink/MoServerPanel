@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-13
+
+### Added
+- 端口规则新增「状态」列，按 TCP、UDP 和端口范围显示监听进程，规则启用开关单独显示。
+- 可直接编辑、启停和删除 iptables、ip6tables 的 INPUT 链中已有的普通 TCP/UDP 端口规则。复杂匹配和链跳转保留原样。
+- Debian 和 Ubuntu 支持一键安装 fail2ban 和 Nginx。入侵防护新增 SSH 策略、白名单及按来源解封。
+
+### Changed
+- Linux 安装时创建面板管理员 `admin`。密码可自设，留空则随机生成。安装结束显示地址、账号和密码，重装保留原登录信息。
+- 选择“所有网卡”后监听 `0.0.0.0`。移除首次设置的本机连接和确认码要求。
+- Linux 端口通行页面分为「端口规则」「IP 规则」和「监听端口」。精简防火墙、入侵防护和 Nginx 页面的操作提示。
+- 以 root 安装时，systemd 服务增加 Nginx 切换工作进程身份、设置临时目录归属和发送信号所需的权限。已有服务需用原安装账号重新执行安装脚本才能更新服务配置。
+
 ## [0.2.1] - 2026-12-12
 
 ### Added
@@ -132,7 +145,8 @@ MoServerPanel 首次支持 Linux。Windows 用户继续使用 `mo-server-panel.e
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.7...v0.1.8
