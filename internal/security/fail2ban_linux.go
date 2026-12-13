@@ -36,7 +36,7 @@ type JailPolicy struct {
 	Port    int    `json:"port"`
 	Find    int    `json:"find"`
 	Retry   int    `json:"retry"`
-	Ban     int    `json:"ban"`
+	Ban     int    `json:"ban"` // 0 means permanent in the panel.
 	Ignore  string `json:"ignore"`
 }
 
@@ -73,8 +73,15 @@ func HasPanelJail(ctx context.Context) bool {
 	return native.Call(ctx, "jail-active", nil, &managed, Control) == nil && managed
 }
 
+func (p JailPolicy) fail2banTime() int {
+	if p.Ban == 0 {
+		return -1
+	}
+	return p.Ban
+}
+
 func currentSSHPolicy(ctx context.Context, active bool) JailPolicy {
-	p := JailPolicy{SSH: true, Enabled: active, Port: 22, Find: 600, Retry: 5, Ban: 600}
+	p := JailPolicy{SSH: true, Enabled: active, Port: 22, Find: 600, Retry: 5, Ban: 0}
 	if out, err := native.Command(ctx, "sshd", "-T").Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if raw, ok := strings.CutPrefix(line, "port "); ok {
@@ -91,6 +98,9 @@ func currentSSHPolicy(ctx context.Context, active bool) JailPolicy {
 	for key, dest := range map[string]*int{"findtime": &p.Find, "maxretry": &p.Retry, "bantime": &p.Ban} {
 		if value, err := client(ctx, "get", "sshd", key); err == nil {
 			if n, err := strconv.Atoi(value); err == nil {
+				if key == "bantime" && n == -1 {
+					n = 0
+				}
 				*dest = n
 			}
 		}
@@ -264,7 +274,7 @@ func Control(ctx context.Context, req native.Request) (any, error) {
 }
 
 func renderJail(policy JailPolicy) (string, error) {
-	if policy.Port < 1 || policy.Port > 65535 || policy.Find < 10 || policy.Find > 604800 || policy.Retry < 1 || policy.Retry > 1000 || policy.Ban < 60 || policy.Ban > 31536000 || len(policy.Ignore) > 2048 {
+	if policy.Port < 1 || policy.Port > 65535 || policy.Find < 10 || policy.Find > 604800 || policy.Retry < 1 || policy.Retry > 1000 || policy.Ban < 0 || policy.Ban > 31536000 || len(policy.Ignore) > 2048 {
 		return "", errors.New("请检查端口、统计窗口、失败次数、封禁时间和白名单长度")
 	}
 	var ignore []string
@@ -284,7 +294,7 @@ func renderJail(policy JailPolicy) (string, error) {
 	if policy.SSH {
 		name = "sshd"
 	}
-	return fmt.Sprintf(owner+"# %s\n[%s]\nenabled = %t\nbackend = systemd\nfilter = %s\nport = %d\nprotocol = tcp\nusedns = no\nfindtime = %d\nmaxretry = %d\nbantime = %d\nignoreip = 127.0.0.0/8 ::1 %s\n", metadata, name, policy.Enabled, name, policy.Port, policy.Find, policy.Retry, policy.Ban, policy.Ignore), nil
+	return fmt.Sprintf(owner+"# %s\n[%s]\nenabled = %t\nbackend = systemd\nfilter = %s\nport = %d\nprotocol = tcp\nusedns = no\nfindtime = %d\nmaxretry = %d\nbantime = %d\nignoreip = 127.0.0.0/8 ::1 %s\n", metadata, name, policy.Enabled, name, policy.Port, policy.Find, policy.Retry, policy.fail2banTime(), policy.Ignore), nil
 }
 
 func replaceConfig(path string, data []byte) error {
@@ -349,8 +359,15 @@ func applyPolicy(ctx context.Context, next JailPolicy, owned bool) error {
 		output, check := client(ctx, "status")
 		err = check
 		active := slices.Contains(parseJails(output), target)
-		if active != next.Enabled {
+		if err == nil && active != next.Enabled {
 			err = errors.New("fail2ban 未应用防护策略")
+		}
+	}
+	if err == nil && next.Enabled {
+		var actual string
+		actual, err = client(ctx, "get", target, "bantime")
+		if err == nil && actual != strconv.Itoa(next.fail2banTime()) {
+			err = errors.New("fail2ban 未应用封禁时长")
 		}
 	}
 	if err == nil {

@@ -2,7 +2,6 @@
 
 package config
 
-const panelBanSeconds = 900
 const syncPanelBans = false
 const defaultShell = "/bin/sh"
 const defaultWorkDir = ""

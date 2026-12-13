@@ -87,7 +87,7 @@ func DefaultSecurityConfig() SecurityConfig {
 			Enabled:            true,
 			FindTimeSeconds:    300,
 			MaxRetry:           5,
-			BanDurationSeconds: panelBanSeconds,
+			BanDurationSeconds: 0,
 			BlockScope:         "all",
 			FirewallSync:       syncPanelBans,
 		},

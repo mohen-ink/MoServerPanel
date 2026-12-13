@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mohen-ink/MoServerPanel/internal/config"
 	"github.com/mohen-ink/MoServerPanel/internal/firewall"
 	"github.com/mohen-ink/MoServerPanel/internal/native"
 	"github.com/mohen-ink/MoServerPanel/internal/security"
@@ -154,6 +155,15 @@ func (s *Server) handleJailPolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	if !request.Policy.SSH && request.Policy.Enabled {
+		if err := s.store.UpdateConfig(func(c *config.PanelConfig) error {
+			c.Security.Panel.BanDurationSeconds = request.Policy.Ban
+			return nil
+		}); err != nil {
+			writeError(w, 500, "fail2ban 已生效，面板登录封禁时长保存失败："+err.Error())
+			return
+		}
+	}
 	jailProbe.Lock()
 	jailProbe.checked = time.Time{}
 	jailProbe.Unlock()
@@ -163,7 +173,7 @@ func (s *Server) handleJailPolicy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFail2BanStatus(w http.ResponseWriter, r *http.Request) {
 	status := security.LinuxFail2BanStatus(r.Context())
 	if status.Policy.Port == 0 {
-		status.Policy = security.JailPolicy{Port: s.secMgr.PanelPort(), Find: 300, Retry: 5, Ban: 3600}
+		status.Policy = security.JailPolicy{Port: s.secMgr.PanelPort(), Find: 300, Retry: 5, Ban: 0}
 	}
 	writeJSON(w, http.StatusOK, status)
 }

@@ -1,6 +1,5 @@
 package config
 
-const panelBanSeconds = 0
 const syncPanelBans = true
 const defaultShell = "powershell"
 const defaultWorkDir = `C:\ssh-tmp`

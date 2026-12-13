@@ -147,7 +147,7 @@ sudo journalctl -u mo-server-panel.service -n 100 --no-pager
 - `GET /api/system/capabilities` 提供平台和功能标记。端口通行优先使用已启用的 UFW 或 firewalld（默认区域），否则识别现有 iptables INPUT 规则、nftables 或 iptables。两个前端同时启用、权限不足或无法可靠检测时，不提供写入。安装组件后请稍候刷新页面。不会自动开启系统防火墙或修改默认策略。
 - 「端口规则」的状态按协议和端口匹配本机监听进程。悬停可查看进程和 PID。「启用」开关控制防火墙规则。
 - iptables 和 ip6tables 的 INPUT 链中，普通 TCP/UDP 端口规则（ACCEPT、DROP）可直接编辑、启停和删除。修改作用于当前运行规则，持久化沿用系统原有方式。复杂匹配和自定义链跳转在「其他系统规则」中查看。
-- 「入侵防护」支持一键安装并启动 fail2ban、分别设置面板和 SSH 防护策略、维护 IP 白名单、按来源解封。SSH 策略写入 `/etc/fail2ban/jail.d/zz-mo-server-panel-sshd.local`，面板策略写入 `/etc/fail2ban/jail.d/mo-server-panel.local`。
+- 「入侵防护」支持一键安装并启动 fail2ban、分别设置面板和 SSH 防护策略、维护 IP 白名单、按来源解封。封禁时长默认 `0`（永久），正整数表示秒数。保存已启用的面板防护策略时，同步更新面板登录封禁时长。SSH 策略写入 `/etc/fail2ban/jail.d/zz-mo-server-panel-sshd.local`，面板策略写入 `/etc/fail2ban/jail.d/mo-server-panel.local`。
 - 面板只记录真实 TCP 对端的认证失败，不信任请求头；SSH 隧道及本机代理不会提供远端客户端地址。fail2ban、面板应用层限流、手动防火墙封禁彼此独立，不会通过同步清空其他来源的封禁。保留系统 OpenSSH 原配置。
 
 ### GitHub Actions 自动构建发布

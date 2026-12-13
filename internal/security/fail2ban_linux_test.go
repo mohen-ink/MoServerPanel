@@ -3,6 +3,7 @@
 package security
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,22 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestJailBanDuration(t *testing.T) {
+	for _, ssh := range []bool{false, true} {
+		for _, tc := range []struct{ seconds, native int }{{0, -1}, {1, 1}, {59, 59}, {3600, 3600}} {
+			p := JailPolicy{SSH: ssh, Enabled: true, Port: 22, Retry: 5, Find: 300, Ban: tc.seconds}
+			data, err := renderJail(p)
+			if err != nil || !strings.Contains(data, fmt.Sprintf("\nbantime = %d\n", tc.native)) ||
+				!strings.Contains(data, fmt.Sprintf(`"ban":%d,`, tc.seconds)) {
+				t.Fatalf("ssh=%t, ban=%d: %v\n%s", ssh, tc.seconds, err, data)
+			}
+		}
+	}
+	if _, err := renderJail(JailPolicy{Port: 22, Retry: 5, Find: 300, Ban: -1}); err == nil {
+		t.Fatal("negative duration accepted from panel")
+	}
+}
 
 func TestFail2BanFilter(t *testing.T) {
 	binary, err := exec.LookPath("fail2ban-regex")

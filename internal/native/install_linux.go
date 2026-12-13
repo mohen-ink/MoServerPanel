@@ -52,7 +52,7 @@ func Install(ctx context.Context, req Request) (any, error) {
 				if err := os.MkdirAll("/etc/fail2ban/jail.d", 0755); err != nil {
 					return nil, err
 				}
-				if err := os.WriteFile("/etc/fail2ban/jail.d/mo-server-panel-journal.local", []byte("[sshd]\nbackend = systemd\n"), 0644); err != nil {
+				if err := os.WriteFile("/etc/fail2ban/jail.d/mo-server-panel-journal.local", []byte("[sshd]\nbackend = systemd\nbantime = -1\n"), 0644); err != nil {
 					return nil, err
 				}
 			}
