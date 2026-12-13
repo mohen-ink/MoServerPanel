@@ -4,11 +4,22 @@
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-13
+
+### Added
+- Linux 正式支持基于 `xterm.js` + PTY 的 Root 网页终端（支持 Bash / sh 切换及完整交互环境）。
+
 ### Changed
-- 面板和 SSH 防护可直接选择永久封禁或常用时长。自定义封禁时长和统计周期可分别选择秒、分钟、小时或天。
+- Linux 服务架构简化为单一 `root` systemd 服务（`mo-server-panel.service`），移除沙箱与 `control.socket` 提权代理层，覆盖安装与卸载时自动清理旧版遗留控制单元。
+- 彻底拆分 `firewall`、`updater`、`security` 与 `api` 的双端平台文件，清除 Linux 构建中的 PowerShell 死代码与 Windows 假桩，并移除冗余的确认请求头与重复限流逻辑。
+- 面板和 SSH 防护可直接选择永久封禁或常用时长，自定义封禁时长和统计周期可分别选择秒、分钟、小时或天。
+- 精简 `README.md` 与前端页面文案，统一双端交互与放行提示。
 
 ### Fixed
-- Linux 新装默认永久封禁。SSH 防护和面板防护的封禁时长填 `0` 表示永久，也可按秒设置临时封禁。保留已有策略的时长。
+- 修复 Linux 网页端与 CLI 自更新忽略面板代理设置的问题，并打通实时进度流、平滑重启与 `.old` 回滚路径。
+- 修复 Linux 面板设置页中过时的忘记密码重置命令与软件更新说明。
+- 修复 Linux 入侵防护页面两个策略表单的单选组重名与刷新重置问题。
+- Linux 新装默认永久封禁；SSH 防护和面板防护的封禁时长填 `0` 表示永久，也可按秒设置临时封禁，保留已有策略的时长。
 
 ## [0.2.2] - 2026-12-13
 
@@ -151,7 +162,8 @@ MoServerPanel 首次支持 Linux。Windows 用户继续使用 `mo-server-panel.e
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mohen-ink/MoServerPanel/compare/v0.1.8...v0.2.0
