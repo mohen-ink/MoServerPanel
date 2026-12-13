@@ -144,10 +144,10 @@ sudo journalctl -u mo-server-panel.service -n 100 --no-pager
 
 ### GitHub Actions 自动构建发布
 
-仓库已配置 [.github/workflows/release.yml](.github/workflows/release.yml)，支持 Windows / Linux（AMD64 & ARM64）三端构建与自动化测试：
+仓库已配置 [.github/workflows/release.yml](.github/workflows/release.yml)，负责 Windows / Linux（AMD64 & ARM64）三端自动构建与发布：
 
-* **推送版本 Tag 自动发版**：推送 `v*` 标签且 Windows 与 Linux 测试全部通过后，自动发布三个二进制、Linux 安装/卸载脚本与 `SHA256SUMS.txt`。
-* **手动触发测试构建**：在 GitHub 仓库 **Actions → Build & Release → Run workflow** 中可手动触发构建与测试并下载产物（不会发布 Release）。
+* **推送版本 Tag 自动发版**：推送 `v*` 标签后自动打包并发布三个二进制、Linux 安装/卸载脚本与 `SHA256SUMS.txt`。
+* **手动触发构建**：在 GitHub 仓库 **Actions → Build & Release → Run workflow** 中可手动触发构建并下载产物（不会发布 Release）。
 
 ```powershell
 git tag v0.1.0
