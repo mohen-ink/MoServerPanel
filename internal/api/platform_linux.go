@@ -15,6 +15,7 @@ import (
 	"github.com/mohen-ink/MoServerPanel/internal/firewall"
 	"github.com/mohen-ink/MoServerPanel/internal/native"
 	"github.com/mohen-ink/MoServerPanel/internal/security"
+	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
 )
 
 type PlatformServices struct{}
@@ -24,11 +25,11 @@ func (PlatformServices) embeddedPort() int { return 0 }
 
 func defaultListenAddr() string { return "127.0.0.1" }
 func platformFeatures() features {
-	backend := firewall.DetectLinuxBackend()
 	return features{
-		Firewall:            backend.Writable,
+		Firewall:            firewall.CanManageSystemFirewall(),
 		IntrusionProtection: true,
 		Fail2Ban:            fail2banInstalled(),
+		WebTerminal:         sysinfo.IsElevated(),
 		Nginx:               true,
 		Certificates:        true,
 	}
@@ -73,11 +74,11 @@ func (s *Server) registerPlatformRoutes(registerFirewall func(string, http.Handl
 	s.mux.Handle("POST /api/system/fail2ban/unban", s.requireAuth(http.HandlerFunc(s.handleFail2BanUnban)))
 	s.mux.Handle("PUT /api/system/fail2ban/policy", s.requireAuth(http.HandlerFunc(s.handleJailPolicy)))
 	s.mux.Handle("GET /api/security/bans", s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"items": s.secMgr.ListBans("panel")})
+		s.writeBans(w, "panel")
 	})))
 	s.mux.Handle("DELETE /api/security/bans/{id}", s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, ban := range s.secMgr.ListBans("panel") {
-			if ban.ID == r.PathValue("id") && ban.Namespace == "panel" {
+			if ban.ID == r.PathValue("id") {
 				s.handleDeleteBanByID(w, r)
 				return
 			}
@@ -86,8 +87,7 @@ func (s *Server) registerPlatformRoutes(registerFirewall func(string, http.Handl
 	})))
 }
 
-const limitLocalLogin = true
-const requireFirewallConfirmation = true
+func (s *Server) securitySummary() any { return nil }
 
 func (s *Server) handleSystemRule(w http.ResponseWriter, r *http.Request) {
 	op := firewall.SystemChange{ID: r.PathValue("id")}
@@ -107,12 +107,8 @@ func (s *Server) handleSystemRule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInstallNginx(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-MSP-Confirm") != "nginx" {
-		writeError(w, 400, "请确认安装 Nginx")
-		return
-	}
 	if !s.nginxMgr.Available() {
-		if err := native.Call(r.Context(), "install-nginx", nil, nil, native.Install); err != nil {
+		if err := native.InstallNginx(r.Context()); err != nil {
 			writeError(w, 500, err.Error())
 			return
 		}
@@ -125,11 +121,7 @@ func (s *Server) handleInstallNginx(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleInstallFail2Ban(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-MSP-Confirm") != "fail2ban" {
-		writeError(w, 400, "请确认安装 fail2ban")
-		return
-	}
-	if err := native.Call(r.Context(), "install-fail2ban", nil, nil, native.Install); err != nil {
+	if err := native.InstallFail2Ban(r.Context()); err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
@@ -141,11 +133,10 @@ func (s *Server) handleInstallFail2Ban(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleJailPolicy(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Policy  security.JailPolicy `json:"policy"`
-		Confirm bool                `json:"confirm"`
+		Policy security.JailPolicy `json:"policy"`
 	}
-	if decodeJSON(r, &request) != nil || !request.Confirm {
-		writeError(w, 400, "请明确确认面板 jail 策略变更")
+	if decodeJSON(r, &request) != nil {
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
 	if !request.Policy.SSH {
@@ -173,18 +164,17 @@ func (s *Server) handleJailPolicy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFail2BanStatus(w http.ResponseWriter, r *http.Request) {
 	status := security.LinuxFail2BanStatus(r.Context())
 	if status.Policy.Port == 0 {
-		status.Policy = security.JailPolicy{Port: s.secMgr.PanelPort(), Find: 300, Retry: 5, Ban: 0}
+		status.Policy = security.JailPolicy{Enabled: status.Managed, Port: s.secMgr.PanelPort(), Find: 300, Retry: 5, Ban: 0}
 	}
 	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) handleFail2BanUnban(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Jail    string `json:"jail"`
-		IP      string `json:"ip"`
-		Confirm bool   `json:"confirm"`
+		Jail string `json:"jail"`
+		IP   string `json:"ip"`
 	}
-	if err := decodeJSON(r, &request); err != nil || !request.Confirm || request.Jail == "" {
+	if decodeJSON(r, &request) != nil || request.Jail == "" {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}

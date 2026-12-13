@@ -12,6 +12,40 @@ import (
 	"testing"
 )
 
+func TestManagedPolicyHeader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.local")
+	if data, err := readManagedConfig(path); err != nil || data != nil {
+		t.Fatal("missing config", data, err)
+	}
+	for _, ssh := range []bool{false, true} {
+		want := JailPolicy{SSH: ssh, Enabled: true, Port: 22, Find: 300, Retry: 5}
+		data, err := renderJail(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = strings.Replace(data, owner, owner+"# local comment\n\n", 1)
+		data = strings.Replace(data, "enabled = true", "enabled=true", 1)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, owned := managedPolicy(path); !owned || got != want {
+			t.Fatalf("got %+v, owned=%t", got, owned)
+		}
+	}
+	if err := os.WriteFile(path, []byte(marker+"\n[sshd]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, owned := managedPolicy(path); !owned {
+		t.Fatal("missing metadata must not prevent overwriting a marked file")
+	}
+	if err := os.WriteFile(path, []byte("[sshd]\n"+owner), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readManagedConfig(path); err == nil {
+		t.Fatal("accepted file without ownership header")
+	}
+}
+
 func TestJailBanDuration(t *testing.T) {
 	for _, ssh := range []bool{false, true} {
 		for _, tc := range []struct{ seconds, native int }{{0, -1}, {1, 1}, {59, 59}, {3600, 3600}} {

@@ -1,3 +1,5 @@
+//go:build windows
+
 package api
 
 import (
@@ -27,8 +29,12 @@ func (s PlatformServices) embeddedPort() int {
 	return 0
 }
 
-const limitLocalLogin = false
-const requireFirewallConfirmation = false
+func (s *Server) securitySummary() any {
+	if s.secMgr == nil {
+		return nil
+	}
+	return s.secMgr.DashboardSummary()
+}
 
 func defaultListenAddr() string { return "0.0.0.0" }
 
@@ -55,4 +61,20 @@ func (s *Server) registerPlatformRoutes(_ func(string, http.HandlerFunc)) {
 	s.mux.Handle("GET /api/rdp/accounts", s.requireAuth(http.HandlerFunc(s.handleRDPAccounts)))
 	s.mux.Handle("PUT /api/rdp/accounts/lockout-policy", s.requireAuth(http.HandlerFunc(s.handleRDPUpdateLockoutPolicy)))
 	s.mux.Handle("POST /api/rdp/accounts/unlock", s.requireAuth(http.HandlerFunc(s.handleRDPUnlockAccount)))
+
+	s.mux.Handle("GET /api/security/overview", s.requireAuth(http.HandlerFunc(s.handleSecurityOverview)))
+	s.mux.Handle("PUT /api/security/policy", s.requireAuth(http.HandlerFunc(s.handleSecurityUpdatePolicy)))
+	s.mux.Handle("POST /api/security/audit/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableAudit)))
+	s.mux.Handle("POST /api/security/firewall/sync", s.requireAuth(http.HandlerFunc(s.handleSecuritySyncFirewall)))
+	s.mux.Handle("POST /api/security/firewall/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableFirewall)))
+	s.mux.Handle("GET /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleListBans)))
+	s.mux.Handle("POST /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleCreateBan)))
+	s.mux.Handle("POST /api/security/bans/{id}/permanent", s.requireAuth(http.HandlerFunc(s.handleMakeBanPermanent)))
+	s.mux.Handle("DELETE /api/security/bans/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteBanByID)))
+	s.mux.Handle("DELETE /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleUnban)))
+	s.mux.Handle("GET /api/security/whitelist", s.requireAuth(http.HandlerFunc(s.handleListWhitelist)))
+	s.mux.Handle("POST /api/security/whitelist", s.requireAuth(http.HandlerFunc(s.handleAddWhitelist)))
+	s.mux.Handle("DELETE /api/security/whitelist/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteWhitelist)))
+	s.mux.Handle("GET /api/security/events", s.requireAuth(http.HandlerFunc(s.handleListSecurityEvents)))
+	s.mux.Handle("DELETE /api/security/events", s.requireAuth(http.HandlerFunc(s.handleClearSecurityEvents)))
 }

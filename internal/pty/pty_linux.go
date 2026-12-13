@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -27,10 +26,13 @@ type Terminal interface {
 }
 
 func ShellCommand(shell string) string {
-	if shell == "bash" || shell == "/bin/bash" {
-		return "/bin/bash"
+	if shell == "sh" || shell == "/bin/sh" {
+		return "/bin/sh"
 	}
-	return "/bin/sh"
+	if _, err := os.Stat("/bin/bash"); err != nil {
+		return "/bin/sh"
+	}
+	return "/bin/bash"
 }
 
 func DefaultWorkDir() string { return ResolveWorkDir("") }
@@ -41,21 +43,36 @@ func ResolveWorkDir(configured string) string {
 			return filepath.Clean(configured)
 		}
 	}
-	candidates := []string{strings.TrimSpace(configured)}
-	if current, err := user.Current(); err == nil && current.HomeDir != "" {
-		candidates = append(candidates, current.HomeDir)
+	if current, err := user.Current(); err == nil {
+		if info, err := os.Stat(current.HomeDir); err == nil && info.IsDir() {
+			return current.HomeDir
+		}
 	}
-	candidates = append(candidates, "/tmp")
-	for _, candidate := range candidates {
-		if candidate == "" {
-			continue
-		}
-		clean := filepath.Clean(candidate)
-		if info, err := os.Stat(clean); err == nil && info.IsDir() {
-			return clean
-		}
+	if info, err := os.Stat(DefaultWorkDirPath); err == nil && info.IsDir() {
+		return DefaultWorkDirPath
 	}
 	return "/"
+}
+
+func interactiveShell(shell, workDir string) *exec.Cmd {
+	path := ShellCommand(shell)
+	flag := "-i"
+	if path == "/bin/bash" {
+		flag = "-l"
+	}
+	cmd := exec.Command(path, flag)
+	cmd.Dir = workDir
+	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor", "SHELL="+path)
+	if current, err := user.Current(); err == nil {
+		cmd.Env = append(cmd.Env, "HOME="+current.HomeDir, "USER="+current.Username)
+	}
+	if _, ok := os.LookupEnv("PATH"); !ok {
+		cmd.Env = append(cmd.Env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	if _, ok := os.LookupEnv("LANG"); !ok {
+		cmd.Env = append(cmd.Env, "LANG=C.UTF-8")
+	}
+	return cmd
 }
 
 type linuxTerminal struct {
@@ -102,8 +119,7 @@ func Start(shell string, cols, rows int, workDir string) (Terminal, error) {
 		return nil, fmt.Errorf("set PTY size: %w", err)
 	}
 	slave := os.NewFile(uintptr(slaveFD), "pty-slave")
-	cmd := exec.Command(ShellCommand(shell), "-i")
-	cmd.Dir = workDir
+	cmd := interactiveShell(shell, workDir)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {

@@ -1,16 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { RefreshCw } from 'lucide-react';
 import { Button, PageHeader, Select, StatusBadge } from '../components/UI';
 
-export const TerminalPage: React.FC = () => {
+export const TerminalPage = ({ linux = false }: { linux?: boolean }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const termRef = useRef<XTerm | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
 
-  const [shell, setShell] = useState<'powershell' | 'cmd'>('powershell');
+  const shells: Record<string, string> = linux
+    ? { bash: 'Bash', sh: 'sh' }
+    : { powershell: 'PowerShell', cmd: 'CMD' };
+  const [shell, setShell] = useState(linux ? 'bash' : 'powershell');
   const [connected, setConnected] = useState(false);
   const [sessionSeq, setSessionSeq] = useState(0);
 
@@ -35,14 +35,10 @@ export const TerminalPage: React.FC = () => {
     term.open(el);
     fitAddon.fit();
 
-    termRef.current = term;
-    fitRef.current = fitAddon;
-
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/api/terminal/ws?shell=${shell}&cols=${term.cols}&rows=${term.rows}`;
     const ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
-    wsRef.current = ws;
 
     ws.onopen = () => {
       setConnected(true);
@@ -96,10 +92,11 @@ export const TerminalPage: React.FC = () => {
               size="sm"
               wrapperClassName="w-36"
               value={shell}
-              onChange={(e) => setShell(e.target.value as 'powershell' | 'cmd')}
+              onChange={(e) => setShell(e.target.value)}
             >
-              <option value="powershell">PowerShell</option>
-              <option value="cmd">CMD</option>
+              {Object.entries(shells).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
             </Select>
             <Button
               size="sm"
@@ -118,7 +115,7 @@ export const TerminalPage: React.FC = () => {
           <span className="h-2.5 w-2.5 rounded-full bg-[#ff5f57]" />
           <span className="h-2.5 w-2.5 rounded-full bg-[#febc2e]" />
           <span className="h-2.5 w-2.5 rounded-full bg-[#28c840]" />
-          <span className="ml-2 font-mono">{shell === 'powershell' ? 'PowerShell' : 'CMD'}</span>
+          <span className="ml-2 font-mono">{shells[shell]}</span>
         </div>
         <div className="flex-1 min-h-0 p-3">
           <div ref={containerRef} className="w-full h-full" />

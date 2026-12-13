@@ -12,7 +12,5 @@ fi
 if [[ -x /usr/local/bin/mo-server-panel ]]; then
   /usr/local/bin/mo-server-panel service uninstall
 fi
-rm -f /usr/local/bin/mo-server-panel
-rm -f /usr/local/bin/mo-server-panel.old
-systemctl daemon-reload
+rm -f /usr/local/bin/mo-server-panel /usr/local/bin/mo-server-panel.old
 echo "MoServerPanel removed. User data, firewall rules and fail2ban configuration were retained."

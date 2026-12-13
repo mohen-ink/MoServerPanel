@@ -15,7 +15,6 @@ import (
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	ov := s.sys.Collect()
 	ngx := s.nginxMgr.Status()
-	features := platformFeatures()
 	fwRules := s.fwMgr.ListManagedRules()
 	certs := s.store.ListCerts()
 
@@ -35,11 +34,6 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	svcStatus, _ := service.Status()
 
-	var secSummary any
-	if s.secMgr != nil && features.SecurityAudit {
-		secSummary = s.secMgr.DashboardSummary()
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"system": ov,
 		"nginx":  ngx,
@@ -53,7 +47,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			"total":        len(certs),
 			"expiringSoon": expiringSoon,
 		},
-		"security":      secSummary,
+		"security":      s.securitySummary(),
 		"serviceStatus": svcStatus,
 		"version":       s.version,
 	})

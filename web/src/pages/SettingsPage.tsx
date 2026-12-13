@@ -112,7 +112,6 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
       try {
         const st = await api.updateStatus();
         setUpdateStatus(st);
-        if (linux && st.state === 'idle') { startReconnectWatch(updateCheck?.latestVersion); return; }
         if (st.state === 'restarting') {
           startReconnectWatch(st.targetVersion);
         } else if (st.state === 'done') {
@@ -335,7 +334,7 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
               <div className="text-xs text-fg-3 pt-1">
                 如忘记密码，可在服务器本地运行：
                 <code className="block mt-1.5 px-2.5 py-1.5 rounded-md bg-surface-2 border border-line text-fg font-mono">
-                  {linux ? 'sudo -u mo-server-panel /usr/local/bin/mo-server-panel' : 'mo-server-panel.exe'} reset-password --password 新密码
+                  {linux ? 'sudo /usr/local/bin/mo-server-panel' : 'mo-server-panel.exe'} reset-password --password 新密码
                 </code>
               </div>
             </form>
@@ -525,14 +524,13 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
               </div>
             )}
 
-            {linux && <p className="text-xs text-fg-2">{selfUpdate && '受限更新服务直接访问 GitHub。'}也可在服务器本机执行 <code>sudo /usr/local/bin/mo-server-panel update</code> 校验并升级。</p>}
-            {!linux && !updateCheck && !isUpdating && (
+            {!updateCheck && !isUpdating && (
               <div className="flex items-center gap-2 text-xs text-fg-3">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   点击「检查更新」从 GitHub 获取最新 Release，支持 SHA256 完整性校验、自动替换单文件并平滑重启服务；也可在命令行执行{' '}
                   <code className="px-1.5 py-0.5 rounded bg-surface-2 border border-line text-fg font-mono">
-                    mo-server-panel.exe update
+                    {linux ? 'sudo /usr/local/bin/mo-server-panel update' : 'mo-server-panel.exe update'}
                   </code>
                   。
                 </span>

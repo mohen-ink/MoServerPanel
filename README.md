@@ -17,20 +17,19 @@
   * 内置防爆破 IP 自动封禁、活跃连接实时查看与一键断开。
 * **系统概览与网页终端**：
   * 实时 CPU / 内存 / 磁盘 / 网络速率监控。
-  * 内置基于 `xterm.js` + ConPTY 的浏览器网页终端（支持 PowerShell / CMD）。
+  * 网页终端基于 `xterm.js`。Windows 通过 ConPTY 支持 PowerShell / CMD。Linux 面板以 `root` 运行时，通过 PTY 提供 `root` 终端（Bash / sh）。
   * 现代 WebUI，支持浅色 / 深色 / 跟随系统三种主题及移动端响应式布局。
 
 ---
 
 ## 平台支持
 
-| 平台 | 已提供能力 | 当前限制 |
+| 平台 | 已提供能力 | 说明 |
 | --- | --- | --- |
-| Windows 10/11、Server 2019/2022/2025 AMD64 | Defender 防火墙、RDP、内置 SSH/SFTP、PowerShell/CMD、内嵌 Nginx、证书和事件审计 | 保留 `%ProgramData%\MoServerPanel` 及旧 JSON 格式；本机仅验证 Windows 11 |
-| Debian 12/13、Ubuntu 22.04/24.04 AMD64 | systemd、监控、原生 Nginx、证书、系统防火墙、可选 fail2ban、系统 OpenSSH 共存 | 开发版，待 Linux 原生验证。无 RDP、内置 SSH/SFTP、Windows 审计或网页终端 |
-| Linux ARM64 | 与 AMD64 共用 Linux 实现 | 暂仅交叉编译，未运行验证 |
+| Windows 10/11、Server 2019/2022/2025（AMD64） | Defender 防火墙、RDP、内置 SSH/SFTP、网页终端（PowerShell / CMD）、内嵌 Nginx、SSL 证书、入侵防护与安全审计 | 默认数据目录 `%ProgramData%\MoServerPanel` |
+| Debian 12/13、Ubuntu 22.04/24.04（AMD64 / ARM64） | systemd 服务、系统监控、Root 网页终端（Bash / sh）、系统 Nginx、SSL 证书、端口通行、Fail2Ban 入侵防护 | 默认数据目录 `/var/lib/mo-server-panel`，与系统 OpenSSH 共存 |
 
-Linux 默认监听 `127.0.0.1:8900`，安装时选择“所有网卡”即可监听 `0.0.0.0`。默认数据目录为 `/var/lib/mo-server-panel`，可用 `--data-dir` 或 `MSP_DATA_DIR` 指定。
+Linux 默认监听 `127.0.0.1:8900`，安装时选择“所有网卡”即可监听 `0.0.0.0`，数据目录可通过 `--data-dir` 或 `MSP_DATA_DIR` 指定。
 
 ## 快速开始
 
@@ -110,9 +109,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-all.ps1
 
 ### Linux 安装
 
-从 `v0.2.1` 起支持一键安装。使用 `v0.2.0` 时请参考[旧版安装流程](https://github.com/mohen-ink/MoServerPanel/blob/v0.2.0/README.md#linux-安装)。
-
-根据登录方式选择以下一条命令安装最新正式版。脚本根据主机架构下载 AMD64 或 ARM64 程序。安装时检查程序版本及安装命令支持情况，不下载或验证哈希文件。请使用可信来源。
+根据登录方式执行以下命令即可一键安装最新正式版（自动识别 AMD64 / ARM64）：
 
 ```bash
 # root 直接登录
@@ -122,11 +119,11 @@ curl -fsSL https://github.com/mohen-ink/MoServerPanel/releases/latest/download/i
 curl -fsSL https://github.com/mohen-ink/MoServerPanel/releases/latest/download/install-linux.sh | sudo bash
 ```
 
-面板沿用登录账号运行。直接用 root 安装就以 root 运行，通过 sudo 安装则使用原登录账号。
+面板以单一 `root` systemd 服务（`mo-server-panel.service`）运行；从旧版本升级覆盖安装时会自动清理遗留的 `mo-server-panel-control.socket` 与 `mo-server-panel-control@.service`。
 
-首次安装时输入端口，选择“仅本机”或“所有网卡”，再设置 `admin` 密码。密码留空按回车即可随机生成。安装结束后，终端显示面板地址、账号和密码，打开面板即可登录。
+首次安装按提示设置端口、监听地址与 `admin` 密码（留空回车自动生成随机密码），安装完成后终端会直接输出访问地址与登录凭证。
 
-**离线安装**时，将同一版本的 `install-linux.sh` 和对应架构的二进制放在同一目录，也可将程序路径作为脚本的第一个参数传入。下面的命令以普通用户为例，root 可省略 `sudo`。
+**离线安装**：将同版本的 `install-linux.sh` 与对应架构二进制放在同一目录运行即可（也可将二进制路径作为第一个参数传入）：
 
 ```bash
 sudo bash install-linux.sh
@@ -134,32 +131,23 @@ sudo mo-server-panel service status
 sudo journalctl -u mo-server-panel.service -n 100 --no-pager
 ```
 
-无人值守安装示例为 `sudo MSP_NONINTERACTIVE=1 MSP_ADDR=127.0.0.1 MSP_PORT=9000 bash install-linux.sh`。首次安装会随机生成密码。重装会重启服务，保留原账号、密码和监听设置。
+**无人值守安装**：`sudo MSP_NONINTERACTIVE=1 MSP_ADDR=127.0.0.1 MSP_PORT=9000 bash install-linux.sh`（首次安装自动生成随机密码；重复执行时保留原账号、密码和监听设置）。
 
-1. 直接运行二进制文件时，首次打开面板即可在网页设置管理员账号和密码。
-2. `/etc/mo-server-panel/data-dir` 记录数据目录。systemd 限制面板进程的写入范围和系统权限。防火墙、fail2ban 和网页升级通过仅运行账号可读写的本机 Unix socket 按需调用控制服务。
-3. `sudo mo-server-panel service start|stop|restart|status` 管理面板。系统服务安装方式支持网页更新；受限服务独立从 GitHub 重新检查最新版本，要求平台匹配、SHA256 和版本自检，保留 `.old`，服务启动检查失败时尝试恢复。前台运行请使用 `mo-server-panel update --check` 和 `mo-server-panel update`，更新后自行重启。不要同时启动多次升级。
-4. Debian 和 Ubuntu 用户可在「Nginx 反代」点击「一键安装」。已有 Nginx 时直接复用程序。全新安装时，脚本会停用本次软件包安装创建的默认服务，启动面板独立实例。HTTP-01 需要对应域名能访问面板实例的 80 端口。
-5. 卸载使用 `sudo bash uninstall-linux.sh` 并确认。默认保留数据、面板创建的安全规则和 fail2ban 配置，不删除系统账号。需要移除规则时先在面板内删除相应规则、禁用专属 jail。nftables 和 iptables 运行时规则依靠面板启动恢复，不写系统全局持久化文件。
+- **服务与更新**：使用 `sudo mo-server-panel service start|stop|restart|status` 管理服务；systemd 安装方式支持在网页端一键更新（自动复用面板代理设置，校验 ELF 与 SHA256，保留 `.old` 备份供失败回滚）；命令行可执行 `mo-server-panel update` 检查或升级。
+- **一键安装组件**：Debian / Ubuntu 可在「Nginx 反代」和「入侵防护」页面一键安装 Nginx 与 Fail2Ban。Nginx 运行为面板独立实例，不接管发行版默认配置。
+- **卸载**：执行 `sudo bash uninstall-linux.sh`，默认保留数据目录、已有防火墙规则与 Fail2Ban 配置。
 
-### Linux 网络与安全
+### Linux 端口通行与入侵防护
 
-- `GET /api/system/capabilities` 提供平台和功能标记。端口通行优先使用已启用的 UFW 或 firewalld（默认区域），否则识别现有 iptables INPUT 规则、nftables 或 iptables。两个前端同时启用、权限不足或无法可靠检测时，不提供写入。安装组件后请稍候刷新页面。不会自动开启系统防火墙或修改默认策略。
-- 「端口规则」的状态按协议和端口匹配本机监听进程。悬停可查看进程和 PID。「启用」开关控制防火墙规则。
-- iptables 和 ip6tables 的 INPUT 链中，普通 TCP/UDP 端口规则（ACCEPT、DROP）可直接编辑、启停和删除。修改作用于当前运行规则，持久化沿用系统原有方式。复杂匹配和自定义链跳转在「其他系统规则」中查看。
-- 「入侵防护」支持一键安装并启动 fail2ban、分别设置面板和 SSH 防护策略、维护 IP 白名单、按来源解封。封禁时长默认 `0`（永久），正整数表示秒数。保存已启用的面板防护策略时，同步更新面板登录封禁时长。SSH 策略写入 `/etc/fail2ban/jail.d/zz-mo-server-panel-sshd.local`，面板策略写入 `/etc/fail2ban/jail.d/mo-server-panel.local`。
-- 面板只记录真实 TCP 对端的认证失败，不信任请求头；SSH 隧道及本机代理不会提供远端客户端地址。fail2ban、面板应用层限流、手动防火墙封禁彼此独立，不会通过同步清空其他来源的封禁。保留系统 OpenSSH 原配置。
+- **端口通行**：自动识别并接入宿主机当前防火墙（UFW、firewalld、iptables / ip6tables、nftables），支持按监听进程查看端口状态；`iptables` / `ip6tables` 的 INPUT 链普通端口规则可直接编辑、启停和删除。
+- **入侵防护**：基于 Fail2Ban 分别管理面板登录和 SSH 防护策略（支持永久封禁、常用时长预设与白名单），策略写入 `/etc/fail2ban/jail.d/mo-server-panel.local` 和 `/etc/fail2ban/jail.d/zz-mo-server-panel-sshd.local`，同时保持系统 OpenSSH 配置不变。
 
 ### GitHub Actions 自动构建发布
 
-仓库已配置 [.github/workflows/release.yml](.github/workflows/release.yml)：
+仓库已配置 [.github/workflows/release.yml](.github/workflows/release.yml)，支持 Windows / Linux（AMD64 & ARM64）三端构建与自动化测试：
 
-推送分支（包括 `main`）或创建、更新 PR 均不会触发此工作流。
-
-工作流运行时，Windows 构建一次前端并生成三个二进制。Ubuntu 22.04/24.04 测试 systemd、隔离网络命名空间中的 nftables 和安装卸载。Debian 12/13 容器限制为 2 CPU、2 GiB，执行 Go 测试、前台运行和 30 秒主进程 RSS/CPU 采样。容器测试不能替代完整的 VPS 验收。
-
-* **推送版本 Tag 自动发版**：仅推送 `v*` 标签且所有测试作业通过后发布三个二进制、两个 Linux 脚本和 `SHA256SUMS.txt`。
-* **手动触发测试构建**：在 GitHub 仓库的 **Actions → Build & Release → Run workflow** 中运行构建和测试，可下载构建产物，不会发布版本。
+* **推送版本 Tag 自动发版**：推送 `v*` 标签且 Windows / Ubuntu / Debian 测试全部通过后，自动发布三个二进制、Linux 安装/卸载脚本与 `SHA256SUMS.txt`。
+* **手动触发测试构建**：在 GitHub 仓库 **Actions → Build & Release → Run workflow** 中可手动触发构建与测试并下载产物（不会发布 Release）。
 
 ```powershell
 git tag v0.1.0

@@ -20,7 +20,7 @@ const (
 	Description = "Lightweight Windows server management panel (Firewall, Nginx Reverse Proxy, Built-in SSH/SFTP)."
 )
 
-func IsWindowsService() bool {
+func IsManagedService() bool {
 	ok, err := svc.IsWindowsService()
 	return err == nil && ok
 }
@@ -194,7 +194,7 @@ func Restart() error {
 	return Start()
 }
 
-func RestartAfterUpgrade() error { return Restart() }
+func RestartAfterUpgrade(_ string) error { return Restart() }
 
 func Status() (string, error) {
 	m, err := mgr.Connect()

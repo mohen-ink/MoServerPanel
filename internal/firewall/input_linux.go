@@ -19,7 +19,19 @@ type SystemChange struct {
 }
 
 func ChangeSystemRule(ctx context.Context, op SystemChange) error {
-	return native.Call(ctx, "firewall-system", op, nil, Control)
+	lock, err := native.Lock(firewallLock, 0)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	info, err := detect(ctx)
+	if err != nil {
+		return err
+	}
+	if info.Name != "iptables" {
+		return errors.New("当前防火墙后端不是 iptables，请刷新")
+	}
+	return changeIPTablesInput(ctx, op)
 }
 
 // Match complete INPUT statements only. Extra matches, jumps and policies are

@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,16 +21,12 @@ import (
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 	"github.com/mohen-ink/MoServerPanel/internal/netproxy"
 	"github.com/mohen-ink/MoServerPanel/internal/platformproc"
-	"github.com/mohen-ink/MoServerPanel/internal/service"
 )
 
 const (
-	DefaultRepo         = "mohen-ink/MoServerPanel"
-	DefaultAssetName    = "mo-server-panel.exe"
-	LinuxAMD64AssetName = "mo-server-panel-linux-amd64"
-	LinuxARM64AssetName = "mo-server-panel-linux-arm64"
-	ChecksumFileName    = "SHA256SUMS.txt"
-	defaultAPIBase      = "https://api.github.com"
+	DefaultRepo      = "mohen-ink/MoServerPanel"
+	ChecksumFileName = "SHA256SUMS.txt"
+	defaultAPIBase   = "https://api.github.com"
 )
 
 type CheckResult struct {
@@ -122,16 +117,6 @@ func NewManager(currentVersion string, shutdownFn func()) *Manager {
 	}
 }
 
-func currentAssetName() string {
-	if runtime.GOOS == "linux" {
-		if runtime.GOARCH == "arm64" {
-			return LinuxARM64AssetName
-		}
-		return LinuxAMD64AssetName
-	}
-	return DefaultAssetName
-}
-
 // SetProxyProvider configures dynamic proxy resolution (evaluated on each request).
 func (m *Manager) SetProxyProvider(fn func() config.ProxyConfig) {
 	m.transport.Proxy = netproxy.ProxyFunc(fn)
@@ -141,25 +126,6 @@ func (m *Manager) SetProxyProvider(fn func() config.ProxyConfig) {
 // ResetConnections closes idle HTTP connections so proxy configuration changes apply immediately.
 func (m *Manager) ResetConnections() {
 	m.transport.CloseIdleConnections()
-}
-
-// CleanupOldBinary removes the leftover "<exe>.old" binary created during a previous self-update.
-func CleanupOldBinary() {
-	if runtime.GOOS == "linux" {
-		return
-	}
-	exePath, err := currentExePath()
-	if err != nil {
-		return
-	}
-	oldPath := exePath + ".old"
-	if _, err := os.Stat(oldPath); err == nil {
-		if rmErr := os.Remove(oldPath); rmErr != nil {
-			log.Printf("[updater] cleanup %s skipped: %v", oldPath, rmErr)
-		} else {
-			log.Printf("[updater] cleaned up previous binary %s", oldPath)
-		}
-	}
 }
 
 func (m *Manager) Status() Status {
@@ -281,16 +247,6 @@ func (m *Manager) StartAsyncUpdate() (Status, error) {
 			return
 		}
 
-		if delegateToService {
-			m.setStatus(func(status *Status) {
-				status.TargetVersion = rel.LatestVersion
-				status.Message = "正在通过受限服务下载、校验并更新…"
-			})
-			if err := delegateUpgrade(ctx, rel.LatestVersion); err != nil {
-				m.fail(err)
-			}
-			return
-		}
 		if err := m.downloadVerifyAndSwap(ctx, rel); err != nil {
 			m.fail(err)
 			return
@@ -305,7 +261,7 @@ func (m *Manager) StartAsyncUpdate() (Status, error) {
 	return st, nil
 }
 
-// ApplyCLI performs a synchronous update suitable for CLI invocation (`mo-server-panel.exe update`).
+// ApplyCLI performs a synchronous update suitable for CLI invocation (`mo-server-panel update`).
 func (m *Manager) ApplyCLI(ctx context.Context, rel *CheckResult, progressFn func(downloaded, total int64)) error {
 	if rel.DownloadURL == "" {
 		return fmt.Errorf("Release %s 中未找到 %s 下载附件", rel.TagName, currentAssetName())
@@ -337,7 +293,6 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 	if err != nil {
 		return fmt.Errorf("定位当前程序路径失败: %w", err)
 	}
-	oldPath := exePath + ".old"
 
 	// 1. Download binary to <exe>.new
 	m.setStatus(func(s *Status) {
@@ -436,7 +391,7 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 		return fmt.Errorf("下载文件异常偏小（%d 字节），已中止更新", downloaded)
 	}
 
-	// 2. Verify PE header & SHA256 checksum
+	// 2. Verify executable format & SHA256 checksum
 	m.setStatus(func(s *Status) {
 		s.State = StateVerifying
 		s.Percent = 100
@@ -478,140 +433,30 @@ func (m *Manager) downloadVerifyAndSwapWithProgress(ctx context.Context, rel *Ch
 		return fmt.Errorf("新版本程序自检失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 
-	// 3. Atomic Windows binary swap: rename running exe -> .old, rename .new -> exe
+	// 3. Replace the executable and retain a backup for rollback.
 	m.setStatus(func(s *Status) {
 		s.State = StateReplacing
 		s.Message = "正在替换可执行文件..."
 	})
 
-	if runtime.GOOS == "linux" {
-		if err := os.Remove(oldPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := os.Link(exePath, oldPath); err != nil {
-			return fmt.Errorf("创建升级备份失败: %w", err)
-		}
-		return os.Rename(newPath, exePath)
+	if err := replaceBinary(exePath, newPath); err != nil {
+		return err
 	}
-	_ = os.Remove(oldPath)
-	if err := os.Rename(exePath, oldPath); err != nil {
-		_ = os.Remove(newPath)
-		return fmt.Errorf("备份当前可执行文件失败: %w", err)
-	}
-	if err := os.Rename(newPath, exePath); err != nil {
-		// Roll back immediately so the system is never left without the binary
-		_ = os.Rename(oldPath, exePath)
-		_ = os.Remove(newPath)
-		return fmt.Errorf("替换可执行文件失败（已回滚）: %w", err)
-	}
-
 	log.Printf("[updater] binary updated to v%s (sha256=%s)", rel.LatestVersion, gotHash)
 	return nil
 }
 
-func (m *Manager) triggerRestart(targetVersion string) error {
-	if service.IsWindowsService() {
-		m.setStatus(func(s *Status) {
-			s.State = StateRestarting
-			s.RestartMode = "service"
-			s.Message = fmt.Sprintf("已更新到 v%s，正在重启 Windows 服务...", targetVersion)
-		})
-		script := fmt.Sprintf(
-			"Start-Sleep -Seconds 2\n"+
-				"Stop-Service -Name '%s' -Force -ErrorAction SilentlyContinue\n"+
-				"for ($i = 0; $i -lt 40; $i++) {\n"+
-				"  $s = Get-Service -Name '%s' -ErrorAction SilentlyContinue\n"+
-				"  if (-not $s -or $s.Status -eq 'Stopped') { break }\n"+
-				"  Start-Sleep -Milliseconds 500\n"+
-				"}\n"+
-				"Start-Sleep -Milliseconds 500\n"+
-				"for ($j = 0; $j -lt 5; $j++) {\n"+
-				"  try { Start-Service -Name '%s' -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 }\n"+
-				"}\n",
-			service.ServiceName, service.ServiceName, service.ServiceName,
-		)
-		if err := spawnDetachedPowerShell(script); err != nil {
-			return err
+func (m *Manager) serviceRestartTimeout(targetVersion string) *time.Timer {
+	return time.AfterFunc(30*time.Second, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.status.State == StateRestarting {
+			m.status.State = StateError
+			m.status.Error = fmt.Sprintf("新版本 v%s 已写入磁盘，请手动重启 MoServerPanel 服务以生效", targetVersion)
+			m.status.Message = "自动重启超时"
+			m.busy = false
 		}
-		// Safety net: if the service is somehow still alive after 30s, leave StateRestarting
-		// so the UI does not stay stuck thinking a restart is still pending.
-		go func() {
-			time.Sleep(30 * time.Second)
-			m.mu.Lock()
-			if m.status.State == StateRestarting {
-				m.status.State = StateError
-				m.status.Error = fmt.Sprintf("新版本 v%s 已写入磁盘，但未能自动重启 Windows 服务，请手动重启 MoServerPanel 服务以生效", targetVersion)
-				m.status.Message = "自动重启超时"
-				m.busy = false
-			}
-			m.mu.Unlock()
-		}()
-		return nil
-	}
-
-	exePath, err := currentExePath()
-	if err != nil {
-		return err
-	}
-
-	m.setStatus(func(s *Status) {
-		s.State = StateRestarting
-		s.RestartMode = "foreground"
-		s.Message = fmt.Sprintf("已更新到 v%s，正在重启面板进程...", targetVersion)
 	})
-
-	// Build a detached PowerShell command that waits for current PID to exit, then launches the new exe with the same args.
-	pid := os.Getpid()
-	var argList []string
-	for _, a := range os.Args[1:] {
-		argList = append(argList, "'"+strings.ReplaceAll(a, "'", "''")+"'")
-	}
-	quotedExe := "'" + strings.ReplaceAll(exePath, "'", "''") + "'"
-	quotedDir := "'" + strings.ReplaceAll(filepath.Dir(exePath), "'", "''") + "'"
-	startExpr := fmt.Sprintf("Start-Process -FilePath %s -WorkingDirectory %s", quotedExe, quotedDir)
-	if len(argList) > 0 {
-		startExpr += fmt.Sprintf(" -ArgumentList @(%s)", strings.Join(argList, ","))
-	}
-	script := fmt.Sprintf(
-		"Start-Sleep -Seconds 1\nWait-Process -Id %d -Timeout 20 -ErrorAction SilentlyContinue\nStart-Sleep -Milliseconds 500\n%s\n",
-		pid, startExpr,
-	)
-	if err := spawnDetachedPowerShell(script); err != nil {
-		return err
-	}
-
-	// Give the HTTP polling response a brief window to read "restarting", then gracefully shut down.
-	go func() {
-		time.Sleep(1500 * time.Millisecond)
-		if m.shutdownFn != nil {
-			m.shutdownFn()
-		} else {
-			os.Exit(0)
-		}
-	}()
-	return nil
-}
-
-func spawnDetachedPowerShell(script string) error {
-	// NOTE: Do NOT combine DETACHED_PROCESS (0x08) with CREATE_NO_WINDOW (0x08000000);
-	// on Windows they conflict and cause powershell.exe to exit silently without running the script.
-	cmd := exec.Command(
-		"powershell.exe",
-		"-NoProfile",
-		"-NonInteractive",
-		"-ExecutionPolicy", "Bypass",
-		"-WindowStyle", "Hidden",
-		"-EncodedCommand", encodePowerShellCommand(script),
-	)
-	// CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200)
-	platformproc.ConfigureDetached(cmd)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	if cmd.Process != nil {
-		_ = cmd.Process.Release()
-	}
-	return nil
 }
 
 func (m *Manager) fetchExpectedSHA256(ctx context.Context, checksumURL, assetName string) (string, error) {

@@ -138,29 +138,3 @@ func targetToPrefix(target string) (netip.Prefix, error) {
 	addr = addr.Unmap().WithZone("")
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
-
-// FormatWinFirewallAddr formats a canonical IP/CIDR into the dotted-mask form
-// Windows INetFwRule.RemoteAddresses returns for IPv4 so comparisons are deterministic.
-func FormatWinFirewallAddr(target string) string {
-	if strings.Contains(target, "/") {
-		p, err := netip.ParsePrefix(target)
-		if err != nil {
-			return target
-		}
-		p = p.Masked()
-		if p.Addr().Is4() {
-			mask := net.CIDRMask(p.Bits(), 32)
-			return fmt.Sprintf("%s/%d.%d.%d.%d", p.Addr().String(), mask[0], mask[1], mask[2], mask[3])
-		}
-		return p.String()
-	}
-	addr, err := netip.ParseAddr(target)
-	if err != nil {
-		return target
-	}
-	addr = addr.Unmap()
-	if addr.Is4() {
-		return addr.String() + "/255.255.255.255"
-	}
-	return addr.String()
-}

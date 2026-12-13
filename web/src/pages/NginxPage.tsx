@@ -323,7 +323,7 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
     setShowAllCertDomains(false);
     setForm({
       ...defaultSiteForm,
-      autoAllowFirewall: !linux && isAdmin,
+      autoAllowFirewall: isAdmin && firewall,
     });
     setModalOpen(true);
   };
@@ -346,7 +346,7 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
       realIpHeaders: s.realIpHeaders,
       clientMaxBodySize: s.clientMaxBodySize || '50m',
       customConfig: s.customConfig || '',
-      autoAllowFirewall: !linux && isAdmin,
+      autoAllowFirewall: isAdmin && firewall,
     });
     setModalOpen(true);
   };
@@ -522,7 +522,6 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
   };
 
   const handleQuickAllowPort80ForAcme = async () => {
-    if (linux && !await confirmDialog({title: '确认创建 TCP 80 入站允许规则？', description: '这条规则将在证书签发后继续保留。'})) return;
     setAllowingPort80(true);
     try {
       await api.createFirewallRule({
@@ -593,7 +592,6 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
   const handleSaveSite = async (e: React.FormEvent) => {
     e.preventDefault();
     const shouldAutoAllow = isAdmin && form.autoAllowFirewall && formMissingPorts.length > 0;
-    if (linux && shouldAutoAllow && !await confirmDialog({title: '保存并创建入站规则？', description: `允许 TCP ${formMissingPorts.join(', ')}，仅创建面板规则。`})) return;
     setSaving(true);
     const payload = {
       name: form.name.trim(),
@@ -864,7 +862,7 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
                           </span>
                           {!firewall ? null : fwAllowed ? (
                             <Badge tone="success" icon={ShieldCheck}>
-                              {linux ? '已配置允许规则' : '已放行'}
+                              已放行
                             </Badge>
                           ) : (
                             <Badge tone="warning" icon={ShieldAlert}>

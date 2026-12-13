@@ -2,13 +2,11 @@ package firewall
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 	"github.com/mohen-ink/MoServerPanel/internal/native"
-	"golang.org/x/sys/unix"
 )
 
 type LinuxBackendInfo struct {
@@ -39,24 +36,17 @@ func DetectLinuxBackend() LinuxBackendInfo {
 	if time.Since(probe.time) > 15*time.Second {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		var info LinuxBackendInfo
-		if err := native.Call(ctx, "firewall-info", nil, &info, Control); err != nil {
-			info = LinuxBackendInfo{}
-		}
+		info, _ := detect(ctx)
 		probe.info, probe.time = info, time.Now()
 	}
 	return probe.info
 }
 
-func CanManageSystemFirewall() bool { return DetectLinuxBackend().Writable }
-
-func platformPorts() ([]ListeningPort, error) {
-	var ports []ListeningPort
-	if err := native.Call(context.Background(), "firewall-ports", nil, &ports, Control); err != nil {
-		return scanPorts()
-	}
-	return ports, nil
+func CanManageSystemFirewall() bool {
+	return os.Geteuid() == 0 && DetectLinuxBackend().Writable
 }
+
+func platformPorts() ([]ListeningPort, error) { return scanPorts() }
 
 func tool(ctx context.Context, name string, args ...string) (string, error) {
 	path, err := exec.LookPath(name)
@@ -122,16 +112,53 @@ func detect(ctx context.Context) (LinuxBackendInfo, error) {
 }
 
 type change struct {
-	Backend   string
 	Old, Next *config.FirewallRule
 }
 
+const firewallLock = "/run/mo-server-panel-firewall.lock"
+
 func (m *Manager) replaceRule(ctx context.Context, old, next *config.FirewallRule) error {
-	backend := DetectLinuxBackend().Name
-	if next != nil && next.Backend == "" {
-		next.Backend = backend
+	lock, err := native.Lock(firewallLock, 0)
+	if err != nil {
+		return err
 	}
-	return native.Call(context.WithoutCancel(ctx), "firewall-change", change{backend, old, next}, nil, Control)
+	defer lock.Close()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	info, err := detect(ctx)
+	if err != nil {
+		return err
+	}
+	if !info.Writable {
+		return ErrElevationRequired
+	}
+	if next != nil && next.Backend == "" {
+		next.Backend = info.Name
+	}
+	for _, rule := range []*config.FirewallRule{old, next} {
+		if rule != nil {
+			if err := validateBackend(rule, info.Name); err != nil {
+				return err
+			}
+		}
+	}
+	if info.Name == "nftables" {
+		return replaceNFT(ctx, change{Old: old, Next: next})
+	}
+	if old != nil && old.Enabled {
+		if err := modify(ctx, *old, false); err != nil {
+			return err
+		}
+	}
+	if next != nil && next.Enabled {
+		if err := modify(ctx, *next, true); err != nil {
+			if old != nil && old.Enabled {
+				return errors.Join(err, modify(ctx, *old, true))
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *Manager) RestoreManagedRules(ctx context.Context) error {
@@ -151,111 +178,28 @@ func (m *Manager) RestoreManagedRules(ctx context.Context) error {
 }
 
 func listPlatformSystemRules(ctx context.Context) ([]SystemRule, error) {
-	items := []SystemRule{}
-	err := native.Call(ctx, "firewall-list", nil, &items, Control)
-	return items, err
-}
-
-var ruleID = regexp.MustCompile(`^[a-f0-9]{12}$`)
-
-func validateRule(rule *config.FirewallRule, backend string) error {
-	if rule.Backend != backend || !ruleID.MatchString(rule.ID) || rule.WinRuleName != RulePrefix+rule.ID {
-		return errors.New("规则不属于当前面板防火墙后端")
-	}
-	if rule.Protocol == "IP" {
-		return validateIPBlock(rule.RemoteAddress, rule.Action, rule.Port)
-	}
-	port, err := ValidatePortSpec(rule.Port)
-	if err != nil || port != rule.Port {
-		return errors.New("端口格式错误")
-	}
-	proto, err := ValidateProtocol(rule.Protocol)
-	if err != nil || proto != rule.Protocol {
-		return errors.New("协议错误")
-	}
-	action, err := ValidateAction(rule.Action)
-	if err != nil || action != rule.Action {
-		return errors.New("动作错误")
-	}
-	addr, err := ValidateRemoteAddress(rule.RemoteAddress)
-	if err != nil || addr != rule.RemoteAddress || strings.Contains(addr, "%") {
-		return errors.New("来源地址错误")
-	}
-	if (strings.Count(addr, ",")+1)*(strings.Count(port, ",")+1) > 32 {
-		return errors.New("单条规则最多 32 组地址和端口组合")
-	}
-	if backend == "ufw" && (strings.Contains(addr, ",") || strings.Contains(port, ",") || proto == "Any") {
-		return errors.New("UFW 每条仅支持一个来源、一个端口或连续端口段、TCP 或 UDP")
-	}
-	if backend == "firewalld" && (strings.Contains(addr, ",") || strings.Contains(port, ",") || proto == "Any") {
-		return errors.New("firewalld 请分条配置协议、来源和端口段")
-	}
-	return nil
-}
-
-func Control(ctx context.Context, req native.Request) (any, error) {
-	if req.Action == "firewall-ports" {
-		return scanPorts()
-	}
-	lock, err := os.OpenFile("/run/mo-server-panel-firewall.lock", os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
-		return nil, err
-	}
 	info, err := detect(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if req.Action == "firewall-info" {
-		return info, nil
+	return systemRules(ctx, info.Name)
+}
+
+func validateBackend(rule *config.FirewallRule, backend string) error {
+	if rule.Backend != backend {
+		return errors.New("规则不属于当前面板防火墙后端")
 	}
-	if !info.Writable {
-		return nil, ErrElevationRequired
+	if strings.Contains(rule.RemoteAddress, "%") {
+		return errors.New("不支持带作用域的来源地址")
 	}
-	if req.Action == "firewall-list" {
-		return systemRules(ctx, info.Name)
+	sources, ports := strings.Count(rule.RemoteAddress, ",")+1, strings.Count(rule.Port, ",")+1
+	if sources*ports > 32 {
+		return errors.New("单条规则最多 32 组地址和端口组合")
 	}
-	if req.Action == "firewall-system" && info.Name == "iptables" {
-		var op SystemChange
-		if err := json.Unmarshal(req.Payload, &op); err != nil {
-			return nil, err
-		}
-		return nil, changeIPTablesInput(ctx, op)
+	if (backend == "ufw" || backend == "firewalld") && (sources > 1 || ports > 1 || rule.Protocol == "Any") {
+		return fmt.Errorf("%s 每条仅支持一个来源、一个端口或连续端口段、TCP 或 UDP", backend)
 	}
-	var op change
-	if req.Action != "firewall-change" || json.Unmarshal(req.Payload, &op) != nil || op.Backend != info.Name || (op.Old == nil && op.Next == nil) {
-		return nil, errors.New("防火墙后端已变化或请求无效，请刷新")
-	}
-	if op.Old != nil && op.Next != nil && op.Old.ID != op.Next.ID {
-		return nil, errors.New("禁止改变规则 ID")
-	}
-	for _, rule := range []*config.FirewallRule{op.Old, op.Next} {
-		if rule != nil {
-			if err := validateRule(rule, info.Name); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if info.Name == "nftables" {
-		return nil, replaceNFT(ctx, op)
-	}
-	if op.Old != nil && op.Old.Enabled {
-		if err := modify(ctx, *op.Old, false); err != nil {
-			return nil, err
-		}
-	}
-	if op.Next != nil && op.Next.Enabled {
-		if err := modify(ctx, *op.Next, true); err != nil {
-			if op.Old != nil && op.Old.Enabled {
-				return nil, errors.Join(err, modify(ctx, *op.Old, true))
-			}
-			return nil, err
-		}
-	}
-	return nil, nil
+	return nil
 }
 
 func systemRules(ctx context.Context, backend string) ([]SystemRule, error) {

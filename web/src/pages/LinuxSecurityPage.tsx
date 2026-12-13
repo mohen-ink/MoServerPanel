@@ -51,11 +51,19 @@ function Protection({ initial, busy, save }: {
   busy: boolean;
   save: (policy: Fail2BanPolicy) => void;
 }) {
+  const durationName = React.useId();
   const [policy, setPolicy] = useState(initial);
   const [windowTime, setWindowTime] = useState(() => duration(initial.find));
   const [preset, setPreset] = useState(() => presets.find(p => p.seconds === initial.ban)?.seconds ?? null);
   const [custom, setCustom] = useState(() => duration(initial.ban || 1800));
   const title = policy.ssh ? 'SSH 防护' : '面板防护';
+
+  useEffect(() => {
+    setPolicy(initial);
+    setWindowTime(duration(initial.find));
+    setPreset(presets.find(p => p.seconds === initial.ban)?.seconds ?? null);
+    setCustom(duration(initial.ban || 1800));
+  }, [initial.ssh, initial.enabled, initial.port, initial.retry, initial.find, initial.ban, initial.ignore]);
 
   return (
     <Card title={title} icon={policy.ssh ? Terminal : Shield} className="flex flex-col" bodyClassName="flex flex-1"
@@ -84,7 +92,7 @@ function Protection({ initial, busy, save }: {
           <div className="grid grid-cols-3 @[25rem]:grid-cols-6 gap-1 rounded-lg bg-surface-2 p-1">
             {presets.map(({ label, seconds }) => (
               <label key={label} className="cursor-pointer">
-                <input type="radio" name="duration" className="peer sr-only"
+                <input type="radio" name={durationName} className="peer sr-only"
                   checked={preset === seconds} onChange={() => setPreset(seconds)} />
                 <span className="flex h-8 items-center justify-center rounded-md text-xs font-medium whitespace-nowrap text-fg-2 hover:text-fg peer-checked:text-brand peer-checked:bg-surface peer-checked:shadow-xs peer-checked:ring-1 peer-checked:ring-brand/30 peer-focus-visible:ring-2 peer-focus-visible:ring-brand">
                   {label}
@@ -177,7 +185,7 @@ export const LinuxSecurityPage: React.FC = () => {
           {status.active && <>
             {status.error && <Alert tone="warning" title="读取失败">{status.error}</Alert>}
             <div className="grid gap-4 lg:grid-cols-2">
-              {[status.policy, status.sshPolicy].map(policy => <Protection key={JSON.stringify(policy)}
+              {[status.policy, status.sshPolicy].map(policy => <Protection key={policy.ssh ? 'ssh' : 'panel'}
                 initial={policy} busy={busy} save={p => apply(() => api.saveJail(p), '策略已保存')} />)}
             </div>
           </>}

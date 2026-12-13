@@ -515,16 +515,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   capabilities: () => request<PlatformCapabilities>('/api/system/capabilities'),
   fail2banStatus: () => request<Fail2BanStatus>('/api/system/fail2ban'),
-  installFail2Ban: () => request<{ ok: boolean }>('/api/system/fail2ban/install', {
-    method: 'POST', headers: { 'X-MSP-Confirm': 'fail2ban' },
-  }),
+  installFail2Ban: () => request<{ ok: boolean }>('/api/system/fail2ban/install', { method: 'POST' }),
   unbanFail2BanIP: (jail: string, ip: string) => request<{ ok: boolean }>('/api/system/fail2ban/unban', {
     method: 'POST',
-    body: JSON.stringify({ jail, ip, confirm: true }),
+    body: JSON.stringify({ jail, ip }),
   }),
   saveJail: (policy: Fail2BanPolicy) => request<{ ok: boolean }>('/api/system/fail2ban/policy', {
     method: 'PUT',
-    body: JSON.stringify({ policy, confirm: true }),
+    body: JSON.stringify({ policy }),
   }),
   // Auth
   authStatus: () => request<AuthStatus>('/api/auth/status'),
@@ -682,37 +680,32 @@ export const api = {
   listFirewallRules: () => request<{ items: FirewallRule[]; isAdmin: boolean }>('/api/firewall/rules'),
   createFirewallRule: (payload: Partial<FirewallRule>) =>
     request<FirewallRule>('/api/firewall/rules', {
-      headers: { 'X-MSP-Confirm': 'firewall', 'Content-Type': 'application/json' },
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   updateFirewallRule: (id: string, payload: Partial<FirewallRule>) =>
     request<FirewallRule>(`/api/firewall/rules/${id}`, {
-      headers: { 'X-MSP-Confirm': 'firewall', 'Content-Type': 'application/json' },
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
   toggleFirewallRule: (id: string, enabled: boolean) =>
     request<FirewallRule>(`/api/firewall/rules/${id}/toggle`, {
-      headers: { 'X-MSP-Confirm': 'firewall', 'Content-Type': 'application/json' },
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
   deleteFirewallRule: (id: string) =>
-    request<{ ok: boolean }>(`/api/firewall/rules/${id}`, { method: 'DELETE', headers: { 'X-MSP-Confirm': 'firewall' } }),
+    request<{ ok: boolean }>(`/api/firewall/rules/${id}`, { method: 'DELETE' }),
   listListeningPorts: () => request<{ items: ListeningPort[]; isAdmin: boolean }>('/api/firewall/ports'),
   listSystemFirewallRules: () => request<{ items: SystemFirewallRule[] }>('/api/firewall/system-rules'),
   changeSystemRule: (id: string, rule?: Partial<FirewallRule>) =>
     request<{ ok: boolean }>(`/api/firewall/system-rules/${encodeURIComponent(id)}`, {
-      method: rule ? 'PUT' : 'DELETE', headers: { 'X-MSP-Confirm': 'firewall' },
+      method: rule ? 'PUT' : 'DELETE',
       body: rule ? JSON.stringify(rule) : undefined,
     }),
 
   // Nginx
   nginxStatus: () => request<NginxStatus>('/api/nginx/status'),
-  installNginx: () => request<NginxStatus>('/api/nginx/install', {
-    method: 'POST', headers: { 'X-MSP-Confirm': 'nginx' },
-  }),
+  installNginx: () => request<NginxStatus>('/api/nginx/install', { method: 'POST' }),
   nginxStart: () => request<NginxStatus>('/api/nginx/start', { method: 'POST' }),
   nginxStop: () => request<NginxStatus>('/api/nginx/stop', { method: 'POST' }),
   nginxRestart: () => request<NginxStatus>('/api/nginx/restart', { method: 'POST' }),
@@ -731,13 +724,11 @@ export const api = {
     request<{ items: ProxySite[]; status: NginxStatus; isAdmin?: boolean }>('/api/nginx/sites'),
   createNginxSite: (payload: ProxySiteInput) =>
     request<ProxySiteMutationResult>('/api/nginx/sites', {
-      headers: payload.autoAllowFirewall ? { 'X-MSP-Confirm': 'firewall' } : {},
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   updateNginxSite: (id: string, payload: ProxySiteInput) =>
     request<ProxySiteMutationResult>(`/api/nginx/sites/${id}`, {
-      headers: payload.autoAllowFirewall ? { 'X-MSP-Confirm': 'firewall' } : {},
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
@@ -746,7 +737,7 @@ export const api = {
   previewNginxSite: (id: string) =>
     request<{ config: string }>(`/api/nginx/sites/${id}/preview`),
   allowNginxSiteFirewall: (id: string) =>
-    request<SiteFirewallResult>(`/api/nginx/sites/${id}/allow-firewall`, { method: 'POST', headers: { 'X-MSP-Confirm': 'firewall' } }),
+    request<SiteFirewallResult>(`/api/nginx/sites/${id}/allow-firewall`, { method: 'POST' }),
 
   // Certificates & DNS Accounts
   listCerts: () => request<{ items: Certificate[] }>('/api/certs'),

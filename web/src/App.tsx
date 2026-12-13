@@ -292,7 +292,7 @@ export default function App() {
             {activeTab === 'certs' && <CertsPage />}
             {activeTab === 'rdp' && <RdpPage onNavigate={setTab} />}
             {activeTab === 'ssh' && <SshPage />}
-            {activeTab === 'terminal' && <React.Suspense fallback="正在加载终端…"><TerminalPage /></React.Suspense>}
+            {activeTab === 'terminal' && <React.Suspense fallback="正在加载终端…"><TerminalPage linux={capabilities?.os === 'linux'} /></React.Suspense>}
             {activeTab === 'settings' && <SettingsPage linux={capabilities?.os === 'linux'} selfUpdate={!!capabilities?.features.selfUpdate} />}
           </div>
         </main>

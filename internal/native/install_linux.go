@@ -12,90 +12,106 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The socket accepts fixed installation actions, never package names or flags.
-func Install(ctx context.Context, req Request) (any, error) {
-	var packages []string
-	switch req.Action {
-	case "install-nginx":
-		if _, err := exec.LookPath("nginx"); err == nil {
-			return nil, nil
-		}
-		packages = []string{"nginx"}
-	case "install-fail2ban":
-		if _, err := exec.LookPath("fail2ban-client"); err != nil {
-			packages = []string{"fail2ban", "python3-systemd"}
-		} else if Command(ctx, "/usr/bin/python3", "-c", "import systemd.journal").Run() != nil {
-			packages = []string{"python3-systemd"}
-		}
-	default:
-		return nil, errors.New("未知安装操作")
-	}
-	lock, err := os.OpenFile("/run/mo-server-panel-install.lock", os.O_CREATE|os.O_RDWR, 0600)
+func Command(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	return cmd
+}
+
+func Lock(path string, flags int) (*os.File, error) {
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}
-	defer lock.Close()
-	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|flags); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+func installLock() (*os.File, error) {
+	lock, err := Lock("/run/mo-server-panel-install.lock", unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
 		return nil, errors.New("已有安装任务正在运行")
 	}
+	return lock, err
+}
 
-	if len(packages) > 0 {
-		if _, err := exec.LookPath("apt-get"); err != nil {
-			return nil, errors.New("当前系统缺少 apt-get")
-		}
-		if err := installCommand(ctx, "apt-get", "-q", "update"); err != nil {
-			return nil, err
-		}
-		// On a new Debian installation sshd may default to a missing auth.log.
-		if req.Action == "install-fail2ban" {
-			if _, err := os.Stat("/etc/fail2ban"); errors.Is(err, os.ErrNotExist) {
-				if err := os.MkdirAll("/etc/fail2ban/jail.d", 0755); err != nil {
-					return nil, err
-				}
-				if err := os.WriteFile("/etc/fail2ban/jail.d/mo-server-panel-journal.local", []byte("[sshd]\nbackend = systemd\nbantime = -1\n"), 0644); err != nil {
-					return nil, err
-				}
-			}
-		}
-		freshService := false
-		if req.Action == "install-nginx" {
-			state, err := Command(ctx, "systemctl", "show", "--property=LoadState", "--value", "nginx.service").Output()
-			if err != nil && len(state) == 0 {
-				return nil, fmt.Errorf("读取 Nginx 服务状态失败: %w", err)
-			}
-			freshService = strings.TrimSpace(string(state)) == "not-found"
-		}
-		args := append([]string{"-q", "-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=30", "install"}, packages...)
-		if err := installCommand(ctx, "apt-get", args...); err != nil {
-			return nil, err
-		}
-		// Only undo the distribution service created by this installation.
-		if freshService {
-			if err := installCommand(ctx, "systemctl", "disable", "--now", "nginx.service"); err != nil {
-				return nil, err
-			}
+func aptInstall(ctx context.Context, packages ...string) error {
+	if err := installCommand(ctx, "apt-get", "-q", "update"); err != nil {
+		return err
+	}
+	args := append([]string{"-q", "-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=30", "install"}, packages...)
+	return installCommand(ctx, "apt-get", args...)
+}
+
+func InstallNginx(ctx context.Context) error {
+	lock, err := installLock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if _, err := exec.LookPath("nginx"); err == nil {
+		return nil
+	}
+	state, err := Command(ctx, "systemctl", "show", "--property=LoadState", "--value", "nginx.service").Output()
+	if err != nil && len(state) == 0 {
+		return fmt.Errorf("读取 Nginx 服务状态失败: %w", err)
+	}
+	if err := aptInstall(ctx, "nginx"); err != nil {
+		return err
+	}
+	// Only disable the distribution service created by this installation.
+	if strings.TrimSpace(string(state)) == "not-found" {
+		if err := installCommand(ctx, "systemctl", "disable", "--now", "nginx.service"); err != nil {
+			return err
 		}
 	}
-	if req.Action == "install-nginx" {
-		return nil, installCommand(ctx, "nginx", "-v")
+	return installCommand(ctx, "nginx", "-v")
+}
+
+func InstallFail2Ban(ctx context.Context) error {
+	lock, err := installLock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if _, err := exec.LookPath("fail2ban-client"); err != nil {
+		// A fresh Debian system may have no auth.log.
+		if _, err := os.Stat("/etc/fail2ban"); errors.Is(err, os.ErrNotExist) {
+			if err := os.MkdirAll("/etc/fail2ban/jail.d", 0755); err != nil {
+				return err
+			}
+			if err := os.WriteFile("/etc/fail2ban/jail.d/mo-server-panel-journal.local", []byte("[sshd]\nbackend = systemd\nbantime = -1\n"), 0644); err != nil {
+				return err
+			}
+		}
+		if err := aptInstall(ctx, "fail2ban", "python3-systemd"); err != nil {
+			return err
+		}
+	} else if Command(ctx, "/usr/bin/python3", "-c", "import systemd.journal").Run() != nil {
+		if err := aptInstall(ctx, "python3-systemd"); err != nil {
+			return err
+		}
 	}
 	if err := installCommand(ctx, "systemctl", "enable", "--now", "fail2ban.service"); err != nil {
-		return nil, err
+		return err
 	}
 	if err := installCommand(ctx, "fail2ban-client", "-t"); err != nil {
-		return nil, err
+		return err
 	}
 	for n := 0; n < 20; n++ {
 		if Command(ctx, "fail2ban-client", "status").Run() == nil {
-			return nil, nil
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return nil, errors.New("fail2ban 未启动")
+	return errors.New("fail2ban 未启动")
 }
 
 func installCommand(ctx context.Context, name string, args ...string) error {

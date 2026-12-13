@@ -26,6 +26,12 @@ func TestInputSnapshot(t *testing.T) {
 	if rows[2].EditID == inputSnapshot(raw+"\n-A INPUT -j DROP", "IPv4")[2].EditID || rows[2].EditID == inputSnapshot(raw, "IPv6")[2].EditID {
 		t.Fatal("stale or cross-family edit accepted")
 	}
+	if rows[2].EditID != inputSnapshot(raw, "IPv4")[2].EditID {
+		t.Fatal("unchanged snapshot must retain its edit ID")
+	}
+	if rows[2].EditID == inputSnapshot(strings.Replace(raw, "-P INPUT DROP", "-P INPUT ACCEPT", 1), "IPv4")[2].EditID {
+		t.Fatal("policy change did not invalidate edit ID")
+	}
 }
 
 func TestInputChange(t *testing.T) {

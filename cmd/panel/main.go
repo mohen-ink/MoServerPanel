@@ -72,7 +72,7 @@ func main() {
 		return runPanel(ctx, dataDir, *addrFlag, *portFlag)
 	}
 
-	if service.IsWindowsService() {
+	if service.IsManagedService() {
 		if err := service.RunAsService(runFn); err != nil {
 			log.Fatalf("service run failed: %v", err)
 		}
@@ -95,8 +95,6 @@ type panelServices struct {
 }
 
 func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride int) error {
-	updater.CleanupOldBinary()
-
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
@@ -112,7 +110,7 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 	nginxMgr := nginx.NewManager(store)
 	nginxMgr.SetFirewallManager(fwMgr)
 	acmeMgr := acme.NewManager(store, nginxMgr)
-	secMgr := security.NewManager(store, nil, &panelPortResolver{
+	secMgr := security.NewManager(store, &panelPortResolver{
 		store:        store,
 		portOverride: portOverride,
 	})
@@ -324,7 +322,7 @@ func handleUnbanCmd(args []string) {
 	}
 
 	if target == "" {
-		fmt.Fprintln(os.Stderr, "用法: mo-server-panel.exe unban <IP|CIDR|all> [--data-dir C:\\ProgramData\\MoServerPanel]")
+		fmt.Fprintln(os.Stderr, unbanUsage)
 		os.Exit(1)
 	}
 
@@ -339,20 +337,7 @@ func handleUnbanCmd(args []string) {
 		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
 		os.Exit(1)
 	}
-	if linuxPanel {
-		fmt.Printf("已移除 %d 条本地封禁；系统 fail2ban 记录独立管理。\n", removed)
-		return
-	}
-	if strings.EqualFold(target, "all") {
-		fmt.Printf("已清空全部封禁记录（共移除 %d 条），并同步清理 Windows 防火墙封禁规则。\n", removed)
-	} else if removed == 0 {
-		fmt.Printf("未在持久化记录中找到匹配 %s 的封禁条目，已重新同步 Windows 防火墙规则。\n", target)
-	} else {
-		fmt.Printf("已成功解封 %s（移除 %d 条封禁记录），并同步更新 Windows 防火墙规则。\n", target, removed)
-	}
-	if !sysinfo.IsElevated() {
-		fmt.Println("提示：当前非管理员权限，仅清理了数据文件；如需立即移除系统防火墙规则，请以管理员身份重新运行此命令。")
-	}
+	printUnbanResult(target, removed)
 }
 
 func handleUpdateCmd(args []string) {
@@ -370,11 +355,9 @@ func handleUpdateCmd(args []string) {
 			os.Exit(1)
 		}
 		mgr.SetProxyProvider(func() config.ProxyConfig { return validated })
-	} else if !linuxPanel {
-		if st, err := config.NewStore(resolveDataDir(*dataDirFlag)); err == nil {
-			proxyCfg := st.GetConfig().Proxy
-			mgr.SetProxyProvider(func() config.ProxyConfig { return proxyCfg })
-		}
+	} else if st, err := config.NewStore(resolveDataDir(*dataDirFlag)); err == nil {
+		proxyCfg := st.GetConfig().Proxy
+		mgr.SetProxyProvider(func() config.ProxyConfig { return proxyCfg })
 	}
 	ctx := context.Background()
 
@@ -395,6 +378,12 @@ func handleUpdateCmd(args []string) {
 		return
 	}
 
+	// Linux may report the backup path via /proc/self/exe after the swap.
+	exePath, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "定位当前程序路径失败: %v\n", err)
+		os.Exit(1)
+	}
 	lastPct := -1
 	err = mgr.ApplyCLI(ctx, rel, func(downloaded, total int64) {
 		if total > 0 {
@@ -415,7 +404,7 @@ func handleUpdateCmd(args []string) {
 	fmt.Printf("已成功更新至 v%s（SHA256 校验通过）！\n", rel.LatestVersion)
 	if st, stErr := service.Status(); stErr == nil && st == "running" {
 		fmt.Println("检测到 MoServerPanel 服务正在运行，正在重启服务...")
-		if err := service.RestartAfterUpgrade(); err != nil {
+		if err := service.RestartAfterUpgrade(exePath); err != nil {
 			fmt.Fprintf(os.Stderr, "升级后服务启动失败: %v\n", err)
 			os.Exit(1)
 		}
@@ -433,29 +422,4 @@ func resolveDataDir(flagVal string) string {
 		return env
 	}
 	return defaultDataDir()
-}
-
-func printUsage() {
-	if linuxPanel {
-		fmt.Printf(`MoServerPanel v%s · Linux
-mo-server-panel [--addr 127.0.0.1] [--port 8900] [--data-dir /var/lib/mo-server-panel]
-mo-server-panel init-listener --data-dir path [--addr 127.0.0.1] [--port 8900] [--password-stdin]
-mo-server-panel service <install|uninstall|start|stop|restart|status>
-mo-server-panel reset-password --password <newpass> [--username admin] [--data-dir path]
-mo-server-panel unban <IP|CIDR|all> [--data-dir path]
-mo-server-panel update [--check]
-journalctl -u mo-server-panel.service -n 100
-`, Version)
-		return
-	}
-	fmt.Printf(`MoServerPanel v%s - 轻量级跨平台服务器管理面板
-
-用法:
-  mo-server-panel.exe [--port 8900] [--addr 0.0.0.0] [--data-dir C:\ProgramData\MoServerPanel]
-  mo-server-panel.exe service <install|uninstall|start|stop|status> [--port 8900] [--data-dir C:\ProgramData\MoServerPanel]
-  mo-server-panel.exe reset-password --password <newpass> [--username admin] [--data-dir C:\ProgramData\MoServerPanel]
-  mo-server-panel.exe unban <IP|CIDR|all> [--data-dir C:\ProgramData\MoServerPanel]
-  mo-server-panel.exe update [--check]
-  mo-server-panel.exe version
-`, Version)
 }

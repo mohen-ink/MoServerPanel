@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/mohen-ink/MoServerPanel/internal/acme"
 	"github.com/mohen-ink/MoServerPanel/internal/auth"
@@ -23,14 +22,13 @@ import (
 )
 
 type Server struct {
-	localLimiter *auth.RateLimiter
-	version      string
-	store        *config.Store
-	authMgr      *auth.Manager
-	sys          *sysinfo.Collector
-	fwMgr        *firewall.Manager
-	nginxMgr     *nginx.Manager
-	acmeMgr      *acme.Manager
+	version  string
+	store    *config.Store
+	authMgr  *auth.Manager
+	sys      *sysinfo.Collector
+	fwMgr    *firewall.Manager
+	nginxMgr *nginx.Manager
+	acmeMgr  *acme.Manager
 	PlatformServices
 	secMgr  *security.Manager
 	updater *updater.Manager
@@ -62,9 +60,6 @@ func NewServer(
 		updater:          updaterMgr,
 		mux:              http.NewServeMux(),
 	}
-	if limitLocalLogin {
-		s.localLimiter = auth.NewRateLimiter(5, time.Minute, time.Minute)
-	}
 	s.registerRoutes()
 	return s
 }
@@ -83,25 +78,6 @@ func (s *Server) registerRoutes() {
 
 	// Auth & Security (protected)
 	s.mux.Handle("POST /api/auth/change-password", s.requireAuth(http.HandlerFunc(s.handleChangePassword)))
-	if platformFeatures().SecurityAudit {
-		s.mux.Handle("GET /api/security/overview", s.requireAuth(http.HandlerFunc(s.handleSecurityOverview)))
-		s.mux.Handle("PUT /api/security/policy", s.requireAuth(http.HandlerFunc(s.handleSecurityUpdatePolicy)))
-		if platformFeatures().Firewall {
-			s.mux.Handle("POST /api/security/audit/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableAudit)))
-			s.mux.Handle("POST /api/security/firewall/sync", s.requireAuth(http.HandlerFunc(s.handleSecuritySyncFirewall)))
-			s.mux.Handle("POST /api/security/firewall/enable", s.requireAuth(http.HandlerFunc(s.handleSecurityEnableFirewall)))
-		}
-		s.mux.Handle("GET /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleListBans)))
-		s.mux.Handle("POST /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleCreateBan)))
-		s.mux.Handle("POST /api/security/bans/{id}/permanent", s.requireAuth(http.HandlerFunc(s.handleMakeBanPermanent)))
-		s.mux.Handle("DELETE /api/security/bans/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteBanByID)))
-		s.mux.Handle("DELETE /api/security/bans", s.requireAuth(http.HandlerFunc(s.handleUnban)))
-		s.mux.Handle("GET /api/security/whitelist", s.requireAuth(http.HandlerFunc(s.handleListWhitelist)))
-		s.mux.Handle("POST /api/security/whitelist", s.requireAuth(http.HandlerFunc(s.handleAddWhitelist)))
-		s.mux.Handle("DELETE /api/security/whitelist/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteWhitelist)))
-		s.mux.Handle("GET /api/security/events", s.requireAuth(http.HandlerFunc(s.handleListSecurityEvents)))
-		s.mux.Handle("DELETE /api/security/events", s.requireAuth(http.HandlerFunc(s.handleClearSecurityEvents)))
-	}
 
 	// Dashboard & Settings
 	s.mux.Handle("GET /api/dashboard", s.requireAuth(http.HandlerFunc(s.handleDashboard)))
@@ -119,13 +95,8 @@ func (s *Server) registerRoutes() {
 	// Firewall
 	registerFirewall := func(pattern string, handler http.HandlerFunc) {
 		s.mux.Handle(pattern, s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			features := platformFeatures()
-			if !features.Firewall {
+			if !platformFeatures().Firewall {
 				writeError(w, 404, "当前系统没有可管理的防火墙")
-				return
-			}
-			if requireFirewallConfirmation && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-MSP-Confirm") != "firewall" {
-				writeError(w, 400, "请确认防火墙操作")
 				return
 			}
 			handler(w, r)

@@ -67,7 +67,7 @@ func TestSecurityAndRDPAPIFlow(t *testing.T) {
 	sshMgr := sshserver.NewManager(store, limiter)
 	rdpMgr := rdp.NewManager(store, fwMgr)
 	fwMock := &noopFirewallBackend{}
-	secMgr := security.NewManager(store, fwMock, testPortResolver{})
+	secMgr := security.NewManagerWithFirewall(store, fwMock, testPortResolver{})
 	limiter.SetBackend(secMgr)
 	updMgr := updater.NewManager("test", nil)
 

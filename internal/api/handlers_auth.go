@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"log"
-	"net"
 	"net/http"
 
 	"github.com/mohen-ink/MoServerPanel/internal/auth"
@@ -67,29 +66,15 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	local := s.localLimiter != nil && net.ParseIP(ip).IsLoopback()
-	if local {
-		ip = "127.0.0.1"
-		if blocked, _ := s.localLimiter.IsBanned("panel", ip); blocked {
-			writeError(w, 429, "本机登录尝试过多，请稍后再试")
-			return
-		}
-	}
 	token, expires, err := s.authMgr.Login(req.Username, req.Password, ip)
 	if err != nil {
 		if errors.Is(err, auth.ErrInvalidCredentials) {
-			if local {
-				s.localLimiter.RecordFailure("panel", ip)
-			}
-			if addr, ip, ok := security.NormalizeIP(clientIP(r)); ok && !security.IsLoopbackOrUnspecified(addr) {
-				log.Printf("[auth] panel login failure remote_ip=%s", ip)
+			if addr, normalized, ok := security.NormalizeIP(ip); ok && !security.IsLoopbackOrUnspecified(addr) {
+				log.Printf("[auth] panel login failure remote_ip=%s", normalized)
 			}
 		}
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
-	}
-	if local {
-		s.localLimiter.RecordSuccess("panel", ip)
 	}
 	auth.SetAuthCookie(w, token, expires)
 	writeJSON(w, http.StatusOK, map[string]any{

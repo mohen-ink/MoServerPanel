@@ -110,8 +110,8 @@ func (s *Server) handleCreateNginxSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
-	if req.AutoAllowFirewall && (!platformFeatures().Firewall || requireFirewallConfirmation && r.Header.Get("X-MSP-Confirm") != "firewall") {
-		writeError(w, 400, "当前无法执行或未确认防火墙联动")
+	if req.AutoAllowFirewall && !platformFeatures().Firewall {
+		writeError(w, 400, "当前系统没有可管理的防火墙")
 		return
 	}
 	site, fwRes, err := s.nginxMgr.CreateSiteWithResult(r.Context(), req)
@@ -132,8 +132,8 @@ func (s *Server) handleUpdateNginxSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
-	if req.AutoAllowFirewall && (!platformFeatures().Firewall || requireFirewallConfirmation && r.Header.Get("X-MSP-Confirm") != "firewall") {
-		writeError(w, 400, "当前无法执行或未确认防火墙联动")
+	if req.AutoAllowFirewall && !platformFeatures().Firewall {
+		writeError(w, 400, "当前系统没有可管理的防火墙")
 		return
 	}
 	site, fwRes, err := s.nginxMgr.UpdateSiteWithResult(r.Context(), id, req)

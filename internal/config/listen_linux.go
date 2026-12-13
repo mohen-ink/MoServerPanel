@@ -3,7 +3,7 @@
 package config
 
 const syncPanelBans = false
-const defaultShell = "/bin/sh"
+const defaultShell = "bash"
 const defaultWorkDir = ""
 const startNginx = false
 
