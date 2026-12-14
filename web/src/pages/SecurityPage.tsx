@@ -20,7 +20,6 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  api,
   BanEntry,
   formatDate,
   JailPolicy,
@@ -29,6 +28,7 @@ import {
   SecurityOverview,
   WhitelistEntry,
 } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import {
   AdminBanner,
   Alert,
@@ -90,6 +90,7 @@ function formatDurationLabel(seconds: number): string {
 }
 
 export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNavigate }) => {
+  const { api, isRemote, managedOnly } = useNode();
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
 
@@ -114,7 +115,8 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
   // Enable Windows Firewall modal
   const [enableFwModalOpen, setEnableFwModalOpen] = useState(false);
   const [enableFwScope, setEnableFwScope] = useState<'active' | 'all'>('active');
-  const [autoAllowEssential, setAutoAllowEssential] = useState(true);
+  const defaultAllowEssential = !(isRemote && managedOnly);
+  const [autoAllowEssential, setAutoAllowEssential] = useState(defaultAllowEssential);
   const [enablingFw, setEnablingFw] = useState(false);
 
   // Manual ban modal
@@ -633,7 +635,7 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                 icon={ShieldCheck}
                 onClick={() => {
                   setEnableFwScope('active');
-                  setAutoAllowEssential(true);
+                  setAutoAllowEssential(defaultAllowEssential);
                   setEnableFwModalOpen(true);
                 }}
               >
@@ -645,7 +647,7 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
               ? '系统防火墙服务未启动，自动写入的封禁规则无法在网络层丢弃 RDP 爆破数据包。点击右侧可自动启动服务并开启防火墙。'
               : `当前活动网络配置集（${
                   fw.activeProfiles.length > 0 ? fw.activeProfiles.join(' / ') : '公用/专用'
-                }）未启用 Windows 防火墙，虽然规则已写入但不会实际拦截流量。可点击右侧按钮在自动放行面板与 RDP 端口后一键开启。`}
+                }）未启用 Windows 防火墙，封禁规则暂未生效。`}
           </Alert>
         )}
 
@@ -1522,8 +1524,8 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
             <Switch
               checked={autoAllowEssential}
               onChange={setAutoAllowEssential}
-              label="开启前自动放行关键管理端口（防锁死，强烈推荐）"
-              description={`自动检测并放行面板端口 (TCP ${overview?.panelPort || 8900})、RDP 端口 (TCP+UDP ${overview?.rdpPort || 3389}) 及运行中的内置 SSH 端口；若放行失败将自动中止开启防火墙。`}
+              label="开启前自动放行管理端口"
+              description={`放行${managedOnly ? '' : `面板端口 (TCP ${overview?.panelPort || 8900})、`}RDP 端口 (TCP+UDP ${overview?.rdpPort || 3389}) 及运行中的内置 SSH 端口。放行失败时将中止开启防火墙。`}
             />
           </div>
 

@@ -58,6 +58,8 @@ func printUsage() {
   mo-server-panel.exe reset-password --password <newpass> [--username admin] [--data-dir C:\ProgramData\MoServerPanel]
   mo-server-panel.exe unban <IP|CIDR|all> [--data-dir C:\ProgramData\MoServerPanel]
   mo-server-panel.exe update [--check] [--proxy URL] [--data-dir path]
+  mo-server-panel.exe fleet join --hub URL (--token TOKEN | --token-stdin) [--name NAME] [--managed-only] [--data-dir path]
+  mo-server-panel.exe fleet <leave|status> [--data-dir path]
   mo-server-panel.exe version
 `, Version)
 }

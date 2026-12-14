@@ -195,10 +195,11 @@ func (m *Manager) VerifyRequest(r *http.Request) (*Claims, error) {
 	return nil, errors.New("missing auth token")
 }
 
-func SetAuthCookie(w http.ResponseWriter, token string, expires time.Time) {
+func SetAuthCookie(w http.ResponseWriter, token string, expires time.Time, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    token,
+		Secure:   secure,
 		Path:     "/",
 		Expires:  expires,
 		HttpOnly: true,
@@ -206,10 +207,11 @@ func SetAuthCookie(w http.ResponseWriter, token string, expires time.Time) {
 	})
 }
 
-func ClearAuthCookie(w http.ResponseWriter) {
+func ClearAuthCookie(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    "",
+		Secure:   secure,
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,

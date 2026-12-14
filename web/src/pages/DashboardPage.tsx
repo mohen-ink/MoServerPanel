@@ -14,7 +14,8 @@ import {
   ShieldAlert,
   Terminal,
 } from 'lucide-react';
-import { api, DashboardData, formatBytes, formatUptime, PlatformCapabilities } from '../api/client';
+import { DashboardData, formatBytes, formatUptime } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import {
   AdminBanner,
   Badge,
@@ -50,7 +51,8 @@ const MetricCard: React.FC<{
   </div>
 );
 
-export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void; capabilities?: PlatformCapabilities | null }> = ({ onNavigate, capabilities }) => {
+export const DashboardPage: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
+  const { api, capabilities } = useNode();
   const { showToast } = useToast();
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);

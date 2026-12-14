@@ -106,6 +106,8 @@ mo-server-panel service <install|uninstall|start|stop|restart|status>
 mo-server-panel reset-password --password <newpass> [--username admin] [--data-dir path]
 mo-server-panel unban <IP|CIDR|all> [--data-dir path]
 mo-server-panel update [--check] [--proxy URL] [--data-dir path]
+mo-server-panel fleet join --hub URL (--token TOKEN | --token-stdin) [--name NAME] [--managed-only] [--data-dir path]
+mo-server-panel fleet <leave|status> [--data-dir path]
 journalctl -u mo-server-panel.service -n 100
 `, Version)
 }

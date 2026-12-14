@@ -16,6 +16,10 @@ import (
 	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
 )
 
+func fleetTestPlatform(*config.Store, *auth.RateLimiter) PlatformServices {
+	return PlatformServices{}
+}
+
 func TestSetupAndSecurityRoutes(t *testing.T) {
 	store, err := config.NewStore(t.TempDir())
 	if err != nil {

@@ -108,15 +108,17 @@ func (s *Server) handleSecurityEnableFirewall(w http.ResponseWriter, r *http.Req
 			return nil
 		}
 
-		panelPort := s.secMgr.PanelPort()
-		if err := ensurePortAllowed(
-			fmt.Sprintf("MoServerPanel-%d", panelPort),
-			"TCP",
-			panelPort,
-			"开启防火墙前自动放行 MoServerPanel 管理面板端口",
-		); err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("自动放行面板端口 %d 失败，已中止开启防火墙以防锁死: %v", panelPort, err))
-			return
+		if !s.store.GetConfig().Fleet.IsManagedOnly() {
+			panelPort := s.secMgr.PanelPort()
+			if err := ensurePortAllowed(
+				fmt.Sprintf("MoServerPanel-%d", panelPort),
+				"TCP",
+				panelPort,
+				"开启防火墙前自动放行 MoServerPanel 管理面板端口",
+			); err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("自动放行面板端口 %d 失败，已中止开启防火墙以防锁死: %v", panelPort, err))
+				return
+			}
 		}
 
 		rdpPort := s.secMgr.RDPPort()

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -9,11 +10,13 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/mohen-ink/MoServerPanel/internal/acme"
 	"github.com/mohen-ink/MoServerPanel/internal/auth"
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/fleet"
 	"github.com/mohen-ink/MoServerPanel/internal/nginx"
 	"github.com/mohen-ink/MoServerPanel/internal/security"
 	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
@@ -22,6 +25,7 @@ import (
 )
 
 type Server struct {
+	hub      *fleet.Hub
 	version  string
 	store    *config.Store
 	authMgr  *auth.Manager
@@ -33,6 +37,9 @@ type Server struct {
 	secMgr  *security.Manager
 	updater *updater.Manager
 	mux     *http.ServeMux
+
+	terminalMu sync.Mutex
+	terminals  map[*http.Request]context.CancelFunc
 }
 
 func NewServer(
@@ -48,6 +55,7 @@ func NewServer(
 	updaterMgr *updater.Manager,
 ) *Server {
 	s := &Server{
+		hub:              fleet.NewHub(store),
 		version:          version,
 		store:            store,
 		authMgr:          authMgr,
@@ -59,16 +67,28 @@ func NewServer(
 		secMgr:           secMgr,
 		updater:          updaterMgr,
 		mux:              http.NewServeMux(),
+		terminals:        make(map[*http.Request]context.CancelFunc),
 	}
 	s.registerRoutes()
 	return s
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.recoverMiddleware(s.mux)
+	// ServeMux redirects literal ".." before matching the proxy route.
+	rejectTraversal := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusForbidden, "该路径不允许通过 Fleet 访问")
+	}))
+	return s.recoverMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/nodes/") && path.Clean(r.URL.Path) != r.URL.Path && s.store.GetConfig().Fleet.Mode == "hub" {
+			rejectTraversal.ServeHTTP(w, r)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	}))
 }
 
 func (s *Server) registerRoutes() {
+	s.registerFleetRoutes()
 	s.mux.HandleFunc("GET /api/system/capabilities", s.handleCapabilities)
 	// Auth (public)
 	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
@@ -150,6 +170,10 @@ func (s *Server) registerRoutes() {
 
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, ok := r.Context().Value(fleetPrincipalKey{}).(fleetPrincipal); ok && p.HubID != "" && p.NodeID != "" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !s.authMgr.IsInitialized() {
 			writeError(w, http.StatusForbidden, "面板尚未初始化")
 			return
@@ -166,6 +190,9 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
+				if rec == http.ErrAbortHandler {
+					panic(rec)
+				}
 				log.Printf("[http] panic on %s %s: %v", r.Method, r.URL.Path, rec)
 				writeError(w, http.StatusInternalServerError, "服务器内部错误")
 			}
@@ -184,6 +211,11 @@ func (s *Server) spaHandler() http.Handler {
 	fileServer := http.FileServer(http.FS(dist))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Never return the SPA for a missing installer or an unsupported method.
+		if strings.HasPrefix(r.URL.Path, "/fleet/") {
+			http.NotFound(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			writeError(w, http.StatusNotFound, "API 路径不存在")
 			return

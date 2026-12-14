@@ -3,8 +3,11 @@ import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { RefreshCw } from 'lucide-react';
 import { Button, PageHeader, Select, StatusBadge } from '../components/UI';
+import { useNode } from '../contexts/NodeContext';
 
-export const TerminalPage = ({ linux = false }: { linux?: boolean }) => {
+export const TerminalPage = () => {
+  const { api, capabilities } = useNode();
+  const linux = capabilities?.os === 'linux';
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const shells: Record<string, string> = linux
@@ -35,9 +38,8 @@ export const TerminalPage = ({ linux = false }: { linux?: boolean }) => {
     term.open(el);
     fitAddon.fit();
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/api/terminal/ws?shell=${shell}&cols=${term.cols}&rows=${term.rows}`;
-    const ws = new WebSocket(wsUrl);
+    setConnected(false);
+    const ws = new WebSocket(api.terminalURL({ shell, cols: term.cols, rows: term.rows }));
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {
@@ -75,10 +77,11 @@ export const TerminalPage = ({ linux = false }: { linux?: boolean }) => {
     return () => {
       window.removeEventListener('resize', handleResize);
       dataDisp.dispose();
+      ws.onopen = ws.onmessage = ws.onclose = null;
       ws.close();
       term.dispose();
     };
-  }, [shell, sessionSeq]);
+  }, [api, shell, sessionSeq]);
 
   return (
     <div className="flex flex-col h-[calc(100vh-6.5rem)]">

@@ -23,7 +23,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  api,
   Certificate,
   DNSAccount,
   FirewallRule,
@@ -31,6 +30,7 @@ import {
   NginxStatus,
   ProxySite,
 } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import {
   Alert,
   Badge,
@@ -124,6 +124,7 @@ function splitLastDomainSegment(text: string): { prefix: string; currentToken: s
 }
 
 export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ linux, firewall }) => {
+  const { api } = useNode();
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
   const [status, setStatus] = useState<NginxStatus | null>(null);

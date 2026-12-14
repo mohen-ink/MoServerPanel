@@ -10,7 +10,8 @@ import {
   Unlock,
   UserX,
 } from 'lucide-react';
-import { api, BanEntry, formatDate, SSHStatus } from '../api/client';
+import { BanEntry, formatDate, SSHStatus } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import {
   Badge,
   Button,
@@ -26,6 +27,7 @@ import {
 } from '../components/UI';
 
 export const SshPage: React.FC = () => {
+  const { api, isRemote } = useNode();
   const { showToast } = useToast();
   const [status, setStatus] = useState<SSHStatus | null>(null);
   const [bans, setBans] = useState<BanEntry[]>([]);
@@ -131,7 +133,7 @@ export const SshPage: React.FC = () => {
     }
   };
 
-  const sshCmd = `ssh ${status?.username || form.username}@${window.location.hostname} -p ${status?.port || form.port}`;
+  const sshCmd = `ssh ${status?.username || form.username}@${isRemote ? '<节点IP>' : window.location.hostname} -p ${status?.port || form.port}`;
 
   const copyCmd = () => {
     navigator.clipboard.writeText(sshCmd);

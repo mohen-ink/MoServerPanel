@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/mohen-ink/MoServerPanel/internal/auth"
 	"github.com/mohen-ink/MoServerPanel/internal/security"
@@ -27,7 +28,15 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isHTTPSRequest(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
 func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
+	if s.store.GetConfig().Fleet.IsManagedOnly() {
+		writeError(w, http.StatusForbidden, "纯受管节点不允许本地初始化")
+		return
+	}
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -49,7 +58,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	auth.SetAuthCookie(w, token, expires)
+	auth.SetAuthCookie(w, token, expires, isHTTPSRequest(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"username": req.Username,
@@ -57,6 +66,10 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	if s.store.GetConfig().Fleet.IsManagedOnly() {
+		writeError(w, http.StatusForbidden, "纯受管节点不允许本地登录")
+		return
+	}
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -76,7 +89,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	auth.SetAuthCookie(w, token, expires)
+	auth.SetAuthCookie(w, token, expires, isHTTPSRequest(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"username": req.Username,
@@ -84,7 +97,14 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
-	auth.ClearAuthCookie(w)
+	if _, err := s.authMgr.VerifyRequest(r); err == nil {
+		s.terminalMu.Lock()
+		for _, cancel := range s.terminals {
+			cancel()
+		}
+		s.terminalMu.Unlock()
+	}
+	auth.ClearAuthCookie(w, isHTTPSRequest(r))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

@@ -89,6 +89,24 @@ C:\ProgramData\MoServerPanel\
 
 ---
 
+## 多机联邦管理（Fleet）
+
+主控和节点共用同一个面板程序。只需给主控提供一个公网入口，建议用 Nginx 反代 HTTPS。节点主动连接主控，默认的纯受管模式不监听本机面板端口，无需开放任何公网入站端口，也不用设置本机面板密码。
+
+1. 在主控的「面板设置 → 多机联邦」中启用多机主控模式，填好节点可访问的对外地址并保存。使用 Nginx 时，展开卡片中的参考配置，转发 WebSocket 连接。
+2. 打开「多机总览 → 添加节点」，填写节点名称，生成一键命令。接入码一次有效，10 分钟后过期。
+3. 在目标机用 Linux 终端或管理员 PowerShell 运行对应命令。已安装支持 Fleet 的版本可选择「已安装面板」。节点上线后点击「立即管理」。
+
+也可以在节点上使用命令行（Windows 请用 `.\mo-server-panel.exe`）：
+
+```bash
+mo-server-panel fleet join --hub https://panel.example.com --token-stdin --managed-only  # 从标准输入读取接入码
+mo-server-panel fleet status  # 查看模式、主控地址和节点 ID
+mo-server-panel fleet leave   # 退出联邦，恢复单机模式
+```
+
+执行 `join` 或 `leave` 后重启面板服务。使用自定义数据目录时，各子命令需指定相同的 `--data-dir`。
+
 ## 从源码构建与发版
 
 ### 本地构建

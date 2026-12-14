@@ -4,10 +4,12 @@ go 1.26.0
 
 require (
 	github.com/UserExistsError/conpty v0.1.4
+	github.com/coder/websocket v1.8.14
 	github.com/go-acme/lego/v4 v4.35.2
 	github.com/go-ole/go-ole v1.2.6
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gorilla/websocket v1.5.3
+	github.com/hashicorp/yamux v0.1.2
 	github.com/pkg/sftp v1.13.12
 	github.com/shirou/gopsutil/v4 v4.26.10
 	golang.org/x/crypto v0.59.0

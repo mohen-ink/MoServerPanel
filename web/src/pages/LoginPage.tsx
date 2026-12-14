@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, User } from 'lucide-react';
-import { api } from '../api/client';
+import { hubApi } from '../api/client';
 import { AuthLayout } from '../components/AuthLayout';
 import { Button, Field, Input, useToast } from '../components/UI';
 
@@ -14,7 +14,7 @@ export const LoginPage: React.FC<{ onSuccess: (username: string) => void }> = ({
     e.preventDefault();
     setLoading(true);
     try {
-      const res = await api.login(username.trim(), password);
+      const res = await hubApi.login(username.trim(), password);
       onSuccess(res.username);
     } catch (err: any) {
       showToast('error', err.message || '登录失败');

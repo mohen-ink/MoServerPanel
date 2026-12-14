@@ -9,7 +9,8 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { api, FirewallRule, ListeningPort, PlatformCapabilities, SystemFirewallRule } from '../api/client';
+import { FirewallRule, ListeningPort, SystemFirewallRule } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import {
   AdminBanner,
   Badge,
@@ -69,13 +70,15 @@ function Usage({ ports, rule }: { ports: ListeningPort[] | null; rule: Rule }) {
   </span>;
 }
 
-export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null }> = ({ capabilities }) => {
+export const FirewallPage: React.FC = () => {
+  const { api, isRemote, managedOnly, capabilities } = useNode();
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
   const [subTab, setSubTab] = useState('rules');
   const [isAdmin, setIsAdmin] = useState(true);
   const [managed, setManaged] = useState<FirewallRule[]>([]);
   const [ports, setPorts] = useState<ListeningPort[] | null>(null);
+  const [panelPort, setPanelPort] = useState<number>();
   const [sysRules, setSysRules] = useState<SystemFirewallRule[]>([]);
   const [sysSearch, setSysSearch] = useState('');
   const [search, setSearch] = useState('');
@@ -104,10 +107,13 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
 
   const refresh = async () => {
     setLoading(true);
-    const [list, sockets, system] = await Promise.allSettled([
+    const [list, sockets, system, settings] = await Promise.allSettled([
       api.listFirewallRules(), api.listListeningPorts(),
       linux || subTab === 'system' ? api.listSystemFirewallRules() : Promise.resolve({ items: [] }),
+      isRemote && !managedOnly ? api.getSettings() : null,
     ]);
+    if (settings.status === 'fulfilled') setPanelPort(settings.value?.port);
+    else showToast('error', settings.reason.message);
     if (list.status === 'fulfilled') {
       setManaged(list.value.items || []);
       setIsAdmin(list.value.isAdmin);
@@ -119,7 +125,7 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
     setLoading(false);
   };
 
-  useEffect(() => { void refresh(); }, [linux, subTab === 'system']);
+  useEffect(() => { void refresh(); }, [api, linux, managedOnly, subTab === 'system']);
 
   const openCreate = (prefill?: Partial<typeof emptyForm>) => {
     setEditing(null);
@@ -137,9 +143,11 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
   };
 
   const affectsAccess = (r: Rule) => {
-    const currentPort = Number(window.location.port || (location.protocol === 'https:' ? 443 : 80));
-    const management = ports?.filter(p => p.protocol === 'TCP' && /^(sshd|mo-server-panel)/i.test(p.processName)) ?? [];
-    return management.some(p => matchesPort(r, p)) || [currentPort, 22].some(port => matchesPort(r, {protocol:'TCP', port}));
+    const currentPort = isRemote ? panelPort : Number(window.location.port || (location.protocol === 'https:' ? 443 : 80));
+    const management = managedOnly ? /^sshd/i : /^(sshd|mo-server-panel)/i;
+    return matchesPort(r, { protocol: 'TCP', port: 22 }) ||
+      (!managedOnly && !!currentPort && matchesPort(r, { protocol: 'TCP', port: currentPort })) ||
+      !!ports?.some(p => p.protocol === 'TCP' && management.test(p.processName) && matchesPort(r, p));
   };
 
   const save = async (rule: Rule | null, data: typeof emptyForm, toggle = false) => {
@@ -148,7 +156,8 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
         (rule?.enabled && rule.action === 'Allow' && affectsAccess(rule) &&
          (!next.enabled || next.action !== 'Allow' || rule.port !== next.port || rule.protocol !== next.protocol ||
           rule.remoteAddress !== next.remoteAddress)))) {
-      if (!await confirmDialog({ title: '修改管理端口', description: '可能中断 SSH 或面板连接，继续吗？', danger: true })) return;
+      const description = managedOnly ? '可能中断 SSH 连接，继续吗？' : '可能中断 SSH 或面板连接，继续吗？';
+      if (!await confirmDialog({ title: '修改管理端口', description, danger: true })) return;
     }
     setSubmitting(true);
     try {
@@ -271,7 +280,7 @@ export const FirewallPage: React.FC<{ capabilities?: PlatformCapabilities | null
         {subTab === 'ports' && (
           <Card noPadding>
             {loading && !ports ? (
-              <Loading text="正在扫描本机监听端口..." />
+              <Loading text="正在扫描监听端口..." />
             ) : !ports ? <EmptyState icon={Radio} title="监听状态未知" /> : ports.length === 0 ? (
               <EmptyState
                 icon={Radio}

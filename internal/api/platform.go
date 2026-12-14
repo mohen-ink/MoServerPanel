@@ -21,6 +21,7 @@ type features struct {
 }
 
 type capabilityInfo struct {
+	PanelVersion     string   `json:"panelVersion"`
 	OS               string   `json:"os"`
 	Arch             string   `json:"arch"`
 	Version          string   `json:"version"`
@@ -33,6 +34,7 @@ type capabilityInfo struct {
 func (s *Server) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
 	info := capabilityInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, Version: "unknown", Features: platformFeatures()}
 	info.Features.SelfUpdate = updater.CanApply()
+	info.PanelVersion = s.version
 	info.FirewallBackend, info.FirewallActive, info.IntrusionBackend = platformCapabilityDetails()
 	if system, err := hostPlatform(); err == nil {
 		info.Version = system

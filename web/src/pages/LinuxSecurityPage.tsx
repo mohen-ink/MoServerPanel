@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Play, RefreshCw, Save, Shield, Terminal, Unlock } from 'lucide-react';
-import { api, BanEntry, Fail2BanPolicy, Fail2BanStatus } from '../api/client';
+import { BanEntry, Fail2BanPolicy, Fail2BanStatus } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, Loading, PageHeader, Select, Switch, Table, TBody, Td, Th, THead, Tr, useToast } from '../components/UI';
 
 const units = [
@@ -117,6 +118,7 @@ function Protection({ initial, busy, save }: {
 }
 
 export const LinuxSecurityPage: React.FC = () => {
+  const { api } = useNode();
   const { showToast } = useToast();
   const [status, setStatus] = useState<Fail2BanStatus>();
   const [bans, setBans] = useState<BanEntry[]>([]);

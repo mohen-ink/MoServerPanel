@@ -11,6 +11,7 @@ import {
   MonitorCog,
   Moon,
   Server,
+  Network,
   Settings,
   Shield,
   ShieldAlert,
@@ -19,10 +20,13 @@ import {
   TerminalSquare,
   X,
 } from 'lucide-react';
-import { api, AuthStatus, PlatformCapabilities } from './api/client';
+import { AuthStatus, FleetConfig, FleetNode, hubApi } from './api/client';
+import { NodeProvider, useNode } from './contexts/NodeContext';
+import { NodeSwitcher } from './components/NodeSwitcher';
 import { SetupPage } from './pages/SetupPage';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { FleetPage } from './pages/FleetPage';
 import { FirewallPage } from './pages/FirewallPage';
 import { SecurityPage } from './pages/SecurityPage';
 import { LinuxSecurityPage } from './pages/LinuxSecurityPage';
@@ -32,13 +36,16 @@ import { RdpPage } from './pages/RdpPage';
 import { SshPage } from './pages/SshPage';
 const TerminalPage = React.lazy(() => import('./pages/TerminalPage').then(module => ({default: module.TerminalPage})));
 import { SettingsPage } from './pages/SettingsPage';
-import { cn, IconButton } from './components/UI';
+import { Button, cn, EmptyState, IconButton, Loading, useToast } from './components/UI';
 import { ThemeMode, useTheme } from './components/theme';
 
 const navGroups = [
   {
     title: '概览',
-    items: [{ key: 'dashboard', label: '系统概览', icon: LayoutDashboard }],
+    items: [
+      { key: 'fleet', label: '多机总览', icon: Network },
+      { key: 'dashboard', label: '系统概览', icon: LayoutDashboard },
+    ],
   },
   {
     title: '网络与安全',
@@ -63,8 +70,6 @@ const navGroups = [
   },
 ];
 
-const allNavItems = navGroups.flatMap((g) => g.items);
-
 const THEME_CYCLE: ThemeMode[] = ['light', 'dark', 'system'];
 const THEME_META: Record<ThemeMode, { icon: typeof Sun; title: string }> = {
   light: { icon: Sun, title: '浅色模式' },
@@ -74,14 +79,11 @@ const THEME_META: Record<ThemeMode, { icon: typeof Sun; title: string }> = {
 
 export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [capabilities, setCapabilities] = useState<PlatformCapabilities | null>(null);
-  const [tab, setTab] = useState('dashboard');
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const { mode, setMode } = useTheme();
+  const theme = useTheme();
 
   const checkAuth = async () => {
     try {
-      const st = await api.authStatus();
+      const st = await hubApi.authStatus();
       setAuth(st);
     } catch {
       setAuth({ initialized: true, authenticated: false, username: '', version: '' });
@@ -90,7 +92,6 @@ export default function App() {
 
   useEffect(() => {
     checkAuth();
-    api.capabilities().then(setCapabilities).catch(() => setCapabilities(null));
   }, []);
 
   if (!auth) {
@@ -126,14 +127,129 @@ export default function App() {
   }
 
   const handleLogout = async () => {
-    await api.logout();
+    await hubApi.logout();
     setAuth({ ...auth, authenticated: false });
   };
+
+  return <AuthenticatedPanel auth={auth} handleLogout={handleLogout} theme={theme} />;
+}
+
+function nodeFromURL() {
+  return new URLSearchParams(window.location.search).get('node') || null;
+}
+
+interface PanelProps {
+  auth: AuthStatus;
+  handleLogout: () => void;
+  theme: ReturnType<typeof useTheme>;
+}
+
+function AuthenticatedPanel(props: PanelProps) {
+  const [tab, setTab] = useState('dashboard');
+  const [selectedId, setSelectedId] = useState(nodeFromURL);
+  const [fleet, setFleet] = useState<FleetConfig | null>(null);
+  const [nodes, setNodes] = useState<FleetNode[]>();
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    let disposed = false;
+    setError('');
+    hubApi.fleetConfig().then(config => {
+      if (!disposed) setFleet(config);
+    }).catch(err => { if (!disposed) setError(err.message); });
+    return () => { disposed = true; };
+  }, [retry]);
+
+  const isHub = fleet?.mode === 'hub';
+  const viewingFleet = tab === 'fleet';
+  useEffect(() => {
+    if (!isHub || viewingFleet) return;
+    let disposed = false;
+    let timer: number;
+    const refresh = async () => {
+      try {
+        const { nodes } = await hubApi.fleetNodes();
+        if (!disposed) setNodes(nodes);
+      } catch (err: any) {
+        if (!disposed) setError(err.message);
+      } finally {
+        if (!disposed) timer = window.setTimeout(refresh, 15000);
+      }
+    };
+    refresh();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [isHub, viewingFleet, retry]);
+
+  useEffect(() => {
+    const sync = () => {
+      setSelectedId(nodeFromURL());
+      setTab(current => current === 'fleet' ? 'dashboard' : current);
+    };
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
+
+  const selectNode = (id: string | null) => {
+    if (id === selectedId) return;
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set('node', id);
+    else url.searchParams.delete('node');
+    window.history.pushState(null, '', url);
+    setSelectedId(id);
+  };
+
+  if (!fleet || (isHub && selectedId && !nodes)) {
+    if (!error) return <Loading />;
+    return <EmptyState icon={Server} title={error} action={<Button onClick={() => setRetry(r => r + 1)}>重试</Button>} />;
+  }
+  const available = isHub ? (nodes ?? []).filter(n => !n.revoked) : undefined;
+  const nodeId = isHub ? selectedId : null;
+  const node = available?.find(n => n.id === nodeId);
+  if (nodeId && !node) {
+    return <EmptyState icon={Server} title="节点不存在或已吊销" action={<Button onClick={() => selectNode(null)}>返回本机</Button>} />;
+  }
+  return (
+    <div key={nodeId ?? 'local'}>
+      <NodeProvider node={node}>
+        <Workspace {...props} tab={tab} setTab={setTab} nodes={available} selectNode={selectNode}
+          fleet={fleet} onNodesChange={setNodes} onFleetChange={config => {
+            selectNode(null);
+            setFleet(config);
+            if (config.mode !== 'hub') setNodes(undefined);
+          }} />
+      </NodeProvider>
+    </div>
+  );
+}
+
+interface WorkspaceProps extends PanelProps {
+  fleet: FleetConfig;
+  onFleetChange: (config: FleetConfig) => void;
+  onNodesChange: (nodes: FleetNode[]) => void;
+  tab: string;
+  setTab: (tab: string) => void;
+  nodes?: FleetNode[];
+  selectNode: (id: string | null) => void;
+}
+
+function Workspace({ auth, handleLogout, theme, tab, setTab, nodes, selectNode, fleet, onFleetChange, onNodesChange }: WorkspaceProps) {
+  const { nodeId, nodeName, isRemote, capabilities, capabilitiesLoading, capabilitiesError, reloadCapabilities } = useNode();
+  const version = capabilities?.panelVersion || (isRemote ? nodes?.find(n => n.id === nodeId)?.panelVersion : auth.version);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const { mode, setMode } = theme;
+  const { dismissConfirm } = useToast();
+  // Also dismiss pending actions on browser navigation, revocation and logout.
+  React.useLayoutEffect(() => dismissConfirm, [dismissConfirm]);
 
   const supportedNavGroups = navGroups.map((group) => ({
     ...group,
     items: group.items.filter((item) => {
       const features = capabilities?.features;
+      if (item.key === 'fleet') return fleet.mode === 'hub';
       if (!features) return item.key === 'dashboard';
       if (item.key === 'firewall') return features.firewall;
       if (item.key === 'security') return features.securityAudit || features.intrusionProtection;
@@ -146,8 +262,8 @@ export default function App() {
     }),
   })).filter((group) => group.items.length > 0);
   const supportedItems = supportedNavGroups.flatMap((group) => group.items);
-  const currentItem = supportedItems.find((i) => i.key === tab) || supportedItems[0] || allNavItems[0];
-  const activeTab = supportedItems.some((item) => item.key === tab) ? tab : 'dashboard';
+  const currentItem = supportedItems.find(i => i.key === tab) ?? supportedItems.find(i => i.key === 'dashboard')!;
+  const activeTab = currentItem.key;
   const themeMeta = THEME_META[mode];
   const cycleTheme = () => {
     const idx = THEME_CYCLE.indexOf(mode);
@@ -155,6 +271,7 @@ export default function App() {
   };
 
   const selectTab = (key: string) => {
+    if (key === 'fleet') selectNode(null);
     setTab(key);
     setMobileNavOpen(false);
   };
@@ -171,7 +288,7 @@ export default function App() {
               MoServerPanel
             </div>
             <div className="text-[11px] text-fg-3 leading-none mt-0.5">
-              v{auth.version || '0.1.0'}
+              {version ? `v${version}` : '—'}
             </div>
           </div>
         </div>
@@ -184,6 +301,12 @@ export default function App() {
           />
         )}
       </div>
+
+      {nodes && <NodeSwitcher nodes={nodes} onSelect={id => {
+        selectNode(id);
+        if (tab === 'fleet') setTab('dashboard');
+        setMobileNavOpen(false);
+      }} />}
 
       <nav className="flex-1 overflow-y-auto px-3 py-3">
         {supportedNavGroups.map((group, groupIdx) => (
@@ -269,9 +392,11 @@ export default function App() {
               onClick={() => setMobileNavOpen(true)}
               className="lg:hidden mr-1"
             />
-            <span className="text-fg-3 hidden sm:inline">MoServerPanel</span>
-            <ChevronRight className="w-3.5 h-3.5 text-fg-3 hidden sm:inline shrink-0" />
-            <span className="text-fg font-medium truncate">{currentItem.label}</span>
+            {isRemote ? (
+              <span className="truncate text-brand-fg" title={nodeName}>{nodeName}{version && ` · v${version}`}</span>
+            ) : <span className="text-fg-3 hidden sm:inline">MoServerPanel</span>}
+            <ChevronRight className={cn('w-3.5 h-3.5 text-fg-3 shrink-0', !isRemote && 'hidden sm:inline')} />
+            <span className="text-fg font-medium shrink-0">{currentItem.label}</span>
           </div>
 
           <div className="flex items-center gap-1">
@@ -284,16 +409,29 @@ export default function App() {
         </header>
 
         <main className="flex-1 overflow-y-auto">
-          <div key={activeTab} className="animate-page mx-auto w-full max-w-[1400px] px-4 py-6 lg:px-8">
-            {activeTab === 'dashboard' && <DashboardPage onNavigate={setTab} capabilities={capabilities} />}
-            {activeTab === 'firewall' && <FirewallPage capabilities={capabilities} />}
-            {activeTab === 'security' && (capabilities?.os === 'linux' ? <LinuxSecurityPage /> : <SecurityPage onNavigate={setTab} />)}
-            {activeTab === 'nginx' && <NginxPage linux={capabilities?.os === 'linux'} firewall={!!capabilities?.features.firewall} />}
-            {activeTab === 'certs' && <CertsPage />}
-            {activeTab === 'rdp' && <RdpPage onNavigate={setTab} />}
-            {activeTab === 'ssh' && <SshPage />}
-            {activeTab === 'terminal' && <React.Suspense fallback="正在加载终端…"><TerminalPage linux={capabilities?.os === 'linux'} /></React.Suspense>}
-            {activeTab === 'settings' && <SettingsPage linux={capabilities?.os === 'linux'} selfUpdate={!!capabilities?.features.selfUpdate} />}
+          <div key={`${nodeId ?? 'local'}:${activeTab}`} className="animate-page mx-auto w-full max-w-[1400px] px-4 py-6 lg:px-8">
+            {activeTab === 'fleet' ? (
+              <FleetPage config={fleet} onNodesChange={onNodesChange} onNavigate={(node, page) => {
+                if (node && !nodes?.some(n => n.id === node.id)) onNodesChange([...(nodes ?? []), node]);
+                selectNode(node?.id ?? null);
+                setTab(page);
+              }} />
+            ) : capabilitiesLoading && !capabilities ? <Loading /> : capabilitiesError ? (
+              <EmptyState icon={Server} title={capabilitiesError} action={<Button onClick={reloadCapabilities}>重试</Button>} />
+            ) : (
+              <>
+                {activeTab === 'dashboard' && <DashboardPage onNavigate={setTab} />}
+                {activeTab === 'firewall' && <FirewallPage />}
+                {activeTab === 'security' && (capabilities?.os === 'linux' ? <LinuxSecurityPage /> : <SecurityPage onNavigate={setTab} />)}
+                {activeTab === 'nginx' && <NginxPage linux={capabilities?.os === 'linux'} firewall={!!capabilities?.features.firewall} />}
+                {activeTab === 'certs' && <CertsPage />}
+                {activeTab === 'rdp' && <RdpPage onNavigate={setTab} />}
+                {activeTab === 'ssh' && <SshPage />}
+                {activeTab === 'terminal' && <React.Suspense fallback="正在加载终端…"><TerminalPage /></React.Suspense>}
+                {activeTab === 'settings' && <SettingsPage linux={capabilities?.os === 'linux'} selfUpdate={!!capabilities?.features.selfUpdate}
+                  fleet={fleet} onFleetChange={onFleetChange} />}
+              </>
+            )}
           </div>
         </main>
       </div>

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, User } from 'lucide-react';
-import { api } from '../api/client';
+import { hubApi } from '../api/client';
 import { AuthLayout } from '../components/AuthLayout';
 import { Button, Field, Input, useToast } from '../components/UI';
 
@@ -23,7 +23,7 @@ export const SetupPage: React.FC<{ onDone: (username: string) => void }> = ({ on
     }
     setLoading(true);
     try {
-      const res = await api.setup(username.trim(), password);
+      const res = await hubApi.setup(username.trim(), password);
       showToast('success', '管理员账号初始化完成！');
       onDone(res.username);
     } catch (err: any) {

@@ -21,7 +21,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
-  api,
   formatDate,
   LockoutPolicy,
   RDPAccountsOverview,
@@ -29,6 +28,7 @@ import {
   RDPSession,
   RDPStatus,
 } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import {
   AdminBanner,
   Alert,
@@ -55,6 +55,7 @@ import {
 } from '../components/UI';
 
 export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNavigate }) => {
+  const { api, isRemote } = useNode();
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
 
@@ -350,7 +351,7 @@ export const RdpPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({ onNa
     return <Loading text="正在读取远程桌面状态..." />;
   }
 
-  const rdpAddr = `${window.location.hostname}:${status?.port || 3389}`;
+  const rdpAddr = `${isRemote ? '<节点IP>' : window.location.hostname}:${status?.port || 3389}`;
   const copyAddr = () => {
     navigator.clipboard.writeText(rdpAddr);
     showToast('info', `已复制远程桌面地址 ${rdpAddr}`);

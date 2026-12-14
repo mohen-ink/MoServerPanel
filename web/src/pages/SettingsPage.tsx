@@ -1,39 +1,132 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUpCircle,
   CheckCircle2,
+  ChevronDown,
+  FileCode2,
   Download,
   ExternalLink,
   Globe,
   Key,
+  Network,
   RefreshCw,
   Save,
   ServerCog,
   ShieldCheck,
 } from 'lucide-react';
 import {
-  api,
+  hubApi,
+  FleetConfig,
   formatBytes,
   formatDate,
   SettingsData,
   UpdateCheckResult,
   UpdateStatus,
 } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import {
   Alert,
   Badge,
   Button,
   Card,
+  CodeBlock,
+  CopyButton,
   Field,
   Input,
   PageHeader,
   ProgressBar,
   Select,
+  Switch,
   useConfirm,
   useToast,
 } from '../components/UI';
 
-export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = ({ linux, selfUpdate }) => {
+interface FleetProps {
+  fleet: FleetConfig;
+  onFleetChange: (config: FleetConfig) => void;
+}
+
+function FleetSettings({ fleet, port, onFleetChange }: FleetProps & { port: number }) {
+  const { showToast } = useToast();
+  const [address, setAddress] = useState(fleet.publicUrl || '');
+  const [saving, setSaving] = useState(false);
+  const enabled = fleet.mode === 'hub';
+  const save = async (enable: boolean) => {
+    setSaving(true);
+    try {
+      const config = await hubApi.updateFleetConfig({
+        mode: enable ? 'hub' : 'standalone',
+        publicUrl: enable ? address.trim().replace(/\/+$/, '') : fleet.publicUrl,
+      });
+      setAddress(config.publicUrl || '');
+      onFleetChange(config);
+      if (enable === enabled) showToast('success', '主控地址已保存');
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const nginx = `location / {
+    proxy_pass http://127.0.0.1:${port};
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 3600s;
+}`;
+  return (
+    <Card title="多机联邦" icon={Network} noPadding
+      extra={fleet.mode === 'agent' ? <Badge tone="brand">{fleet.managedOnly ? '纯受管' : '受管'}</Badge>
+        : <Badge tone={enabled ? 'success' : 'neutral'}>{enabled ? '主控模式' : '单机模式'}</Badge>}>
+      {fleet.mode === 'agent' ? (
+        <div className="space-y-3 p-5 text-[13px]">
+          <div className="flex flex-wrap items-baseline gap-2"><span className="text-fg-2">主控地址</span>
+            <code className="break-all text-xs">{fleet.hubUrl}</code>
+          </div>
+          <p className="text-fg-2 leading-relaxed">如需退出联邦，请在本机运行 <code className="rounded bg-surface-2 px-1.5 py-1 break-all text-fg">mo-server-panel fleet leave</code>，然后重启服务。</p>
+        </div>
+      ) : (
+        <>
+          <Switch label={<strong className="font-medium">启用多机主控模式</strong>} checked={enabled} disabled={saving} onChange={save}
+            className="flex! w-full flex-row-reverse justify-between p-5"
+            description={<span className="text-fg-2">{enabled ? '受管节点主动连接本机。关闭后将断开现有连接。' : '启用后可在「多机总览」集中管理其他服务器，立即生效。'}</span>} />
+          {enabled && (
+            <div className="border-t border-line animate-page">
+              <form className="p-5" onSubmit={e => { e.preventDefault(); save(true); }}>
+                <Field label="主控对外地址" htmlFor="fleet-public-url">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input id="fleet-public-url" type="url" mono className="flex-auto sm:flex-1 min-w-0 sm:min-w-48" placeholder="https://panel.example.com"
+                      value={address} disabled={saving} onChange={e => setAddress(e.target.value)} />
+                    {!address && <Button disabled={saving} onClick={() => setAddress(window.location.origin)}>使用当前地址</Button>}
+                    <Button type="submit" variant="primary" icon={Save} loading={saving} disabled={address === (fleet.publicUrl || '')}>保存地址</Button>
+                  </div>
+                </Field>
+                <p className="mt-2 text-xs text-fg-2 leading-relaxed">生成接入命令时默认使用此地址。建议使用节点可访问的 HTTPS 地址。</p>
+              </form>
+              <details className="group border-t border-line text-[13px]">
+                <summary className="flex cursor-pointer list-none items-center gap-2 rounded-b-xl px-5 py-3.5 text-fg-2 transition-colors hover:text-fg hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
+                  <FileCode2 className="size-4 shrink-0" />Nginx 反向代理参考配置
+                  <ChevronDown className="ml-auto size-4 shrink-0 motion-safe:transition-transform group-open:rotate-180" />
+                </summary>
+                <div className="px-5 pb-5">
+                  <div className="flex items-center justify-between gap-3 mb-2 text-xs text-fg-2">
+                    <p>请保留 WebSocket 升级请求头，以支持节点长连接。</p><CopyButton text={nginx} />
+                  </div>
+                  <CodeBlock>{nginx}</CodeBlock>
+                </div>
+              </details>
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
+export const SettingsPage: React.FC<FleetProps & { linux: boolean; selfUpdate: boolean }> = ({ linux, selfUpdate, fleet, onFleetChange }) => {
+  const { api, isRemote, managedOnly, capabilities, reloadCapabilities } = useNode();
   const { showToast } = useToast();
   const confirm = useConfirm();
   const [settings, setSettings] = useState<SettingsData | null>(null);
@@ -49,84 +142,72 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
-  const [reconnecting, setReconnecting] = useState(false);
-  const pollTimerRef = useRef<number | null>(null);
+  const reconnecting = updateStatus?.state === 'restarting';
+  const isUpdating = !!updateStatus && ['downloading', 'verifying', 'replacing', 'restarting'].includes(updateStatus.state);
 
-  const stopPolling = () => {
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-  };
-
-  const normalizeVersion = (v?: string) => (v || '').trim().replace(/^v/i, '');
-
-  const startReconnectWatch = (targetVersion?: string) => {
-    stopPolling();
-    setReconnecting(true);
-    const wantVer = normalizeVersion(targetVersion);
+  useEffect(() => {
+    if (!isUpdating || !updateStatus) return;
+    const normalize = (v?: string) => (v || '').trim().replace(/^v/i, '');
+    const target = normalize(updateStatus.targetVersion || updateCheck?.latestVersion);
+    const previous = normalize(settings?.version || capabilities?.panelVersion);
+    let cancelled = false;
+    let timer: number;
     let attempts = 0;
-    let sawDisconnect = false;
-    pollTimerRef.current = window.setInterval(async () => {
-      attempts += 1;
-      if (attempts > 45) {
-        stopPolling();
-        setReconnecting(false);
-        showToast('error', '等待新版本服务上线超时，请手动重启 MoServerPanel 服务后刷新页面');
+
+    const reconnect = async () => {
+      try {
+        const version = normalize(isRemote
+          ? (await api.capabilities()).panelVersion
+          : (await hubApi.authStatus()).version);
+        if (cancelled) return;
+        if (version && (target ? version === target : version !== previous)) {
+          showToast('success', `面板已重启并更新至 v${version}`);
+          if (isRemote) {
+            setSettings(s => s && { ...s, version });
+            setUpdateStatus(null);
+            setUpdateCheck(null);
+            reloadCapabilities();
+          } else {
+            timer = window.setTimeout(() => window.location.reload(), 800);
+          }
+          return;
+        }
+        const st = await api.updateStatus();
+        if (cancelled) return;
+        if (st.state === 'error' || (st.state === 'done' && st.restartMode === 'manual')) {
+          setUpdateStatus(st);
+          return;
+        }
+      } catch {
+        // The node may be offline while restarting.
+      }
+      if (cancelled) return;
+      if (++attempts >= 45) {
+        setUpdateStatus({ ...updateStatus, state: 'error', error: '等待新版本上线超时，请检查面板服务' });
         return;
       }
-      try {
-        const res = await api.authStatus();
-        if (res) {
-          const gotVer = normalizeVersion(res.version);
-          const upgraded = wantVer ? gotVer === wantVer : sawDisconnect;
-          if (upgraded) {
-            stopPolling();
-            setReconnecting(false);
-            showToast(
-              'success',
-              wantVer ? `面板已重启并更新至 v${wantVer}` : '面板服务已恢复连接'
-            );
-            window.setTimeout(() => window.location.reload(), 800);
-            return;
-          }
-          // Old process is still running; check whether backend reported a restart failure/timeout
-          const st = await api.updateStatus().catch(() => null);
-          if (st && st.state === 'error') {
-            stopPolling();
-            setReconnecting(false);
-            setUpdateStatus(st);
-            showToast('error', st.error || '自动重启失败，请手动重启服务');
-          }
-        }
-      } catch {
-        // Server is restarting; keep waiting until the new version comes back online
-        sawDisconnect = true;
-      }
-    }, 1500);
-  };
+      timer = window.setTimeout(reconnect, 1500);
+    };
 
-  const startStatusPolling = () => {
-    stopPolling();
-    pollTimerRef.current = window.setInterval(async () => {
-      try {
-        const st = await api.updateStatus();
-        setUpdateStatus(st);
-        if (st.state === 'restarting') {
-          startReconnectWatch(st.targetVersion);
-        } else if (st.state === 'done') {
-          stopPolling();
-          showToast('success', st.message || '已是最新版本');
-        } else if (st.state === 'error') {
-          stopPolling();
-          showToast('error', st.error || '更新失败');
-        }
-      } catch {
-        // Connection dropped right after binary swap / restart
-        startReconnectWatch(updateCheck?.latestVersion);
+    const poll = async () => {
+      const st = await api.updateStatus().catch(() => null);
+      if (cancelled) return;
+      if (!st || st.state === 'idle' || (isRemote && st.state === 'done' && st.restartMode !== 'manual')) {
+        setUpdateStatus({ ...updateStatus, state: 'restarting', targetVersion: st?.targetVersion || target });
+        return;
       }
-    }, 600);
-  };
+      setUpdateStatus(st);
+      if (st.state === 'done') showToast('success', st.message || '已是最新版本');
+      if (st.state === 'error') showToast('error', st.error || '更新失败');
+    };
+
+    timer = reconnecting ? window.setTimeout(reconnect, 1500) : window.setTimeout(poll, 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [api, isRemote, updateStatus, updateCheck, isUpdating, reconnecting, settings?.version,
+    capabilities?.panelVersion, reloadCapabilities, showToast]);
 
   const load = async () => {
     try {
@@ -139,14 +220,7 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
       setPort(s.port);
       setProxyMode(s.proxy?.mode || 'auto');
       setProxyUrl(s.proxy?.url || '');
-      if (u && u.state !== 'idle') {
-        setUpdateStatus(u);
-        if (['downloading', 'verifying', 'replacing'].includes(u.state)) {
-          startStatusPolling();
-        } else if (u.state === 'restarting') {
-          startReconnectWatch(u.targetVersion);
-        }
-      }
+      if (u && u.state !== 'idle') setUpdateStatus(u);
     } catch (err: any) {
       showToast('error', err.message);
     }
@@ -154,7 +228,6 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
 
   useEffect(() => {
     load();
-    return () => stopPolling();
   }, []);
 
   const handleCheckUpdate = async () => {
@@ -188,16 +261,10 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
     try {
       const st = await api.updateApply();
       setUpdateStatus(st);
-      startStatusPolling();
     } catch (err: any) {
       showToast('error', err.message || '启动更新失败');
     }
   };
-
-  const isUpdating =
-    reconnecting ||
-    (!!updateStatus &&
-      ['downloading', 'verifying', 'replacing', 'restarting'].includes(updateStatus.state));
 
   const handleSaveProxy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -217,6 +284,7 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (managedOnly) return;
     setSaving(true);
     try {
       const res = await api.updateSettings(listenAddr, Number(port));
@@ -236,7 +304,7 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
       return;
     }
     try {
-      await api.changePassword(oldPassword, newPassword);
+      await hubApi.changePassword(oldPassword, newPassword);
       showToast('success', '管理员密码修改成功');
       setOldPassword('');
       setNewPassword('');
@@ -249,17 +317,18 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
     <div className="max-w-4xl">
       <PageHeader
         title="面板设置"
-        description="管理面板监听参数、管理员密码、网络代理与软件更新"
+        description={isRemote ? '管理节点监听参数、网络代理与软件更新' : '管理面板监听参数、管理员密码、网络代理与软件更新'}
       />
 
       <div className="space-y-4">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className={isRemote ? '' : 'grid grid-cols-1 lg:grid-cols-2 gap-4'}>
           {/* Panel Network Settings */}
           <Card title="面板监听与运行信息" icon={ServerCog}>
             <form onSubmit={handleSaveSettings} className="space-y-4">
               <Field label="监听地址">
                 <Input
                   mono
+                  disabled={managedOnly}
                   value={listenAddr}
                   onChange={(e) => setListenAddr(e.target.value)}
                 />
@@ -271,6 +340,7 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
                   type="number"
                   min={1}
                   max={65535}
+                  disabled={managedOnly}
                   value={port}
                   onChange={(e) => setPort(Number(e.target.value))}
                 />
@@ -297,49 +367,55 @@ export const SettingsPage: React.FC<{ linux: boolean; selfUpdate: boolean }> = (
               )}
 
               <div className="pt-1">
-                <Button type="submit" variant="primary" icon={Save} loading={saving}>
-                  保存监听设置
-                </Button>
+                {managedOnly ? <p className="text-xs text-fg-3">纯受管节点不开放本地面板</p> : (
+                  <Button type="submit" variant="primary" icon={Save} loading={saving}>
+                    保存监听设置
+                  </Button>
+                )}
               </div>
             </form>
           </Card>
 
           {/* Change Admin Password */}
-          <Card title="修改管理员密码" icon={Key}>
-            <form onSubmit={handleChangePwd} className="space-y-4">
-              <Field label="当前密码">
-                <Input
-                  type="password"
-                  required
-                  value={oldPassword}
-                  onChange={(e) => setOldPassword(e.target.value)}
-                />
-              </Field>
+          {!isRemote && (
+            <Card title="修改管理员密码" icon={Key}>
+              <form onSubmit={handleChangePwd} className="space-y-4">
+                <Field label="当前密码">
+                  <Input
+                    type="password"
+                    required
+                    value={oldPassword}
+                    onChange={(e) => setOldPassword(e.target.value)}
+                  />
+                </Field>
 
-              <Field label="新密码（至少 8 位）">
-                <Input
-                  type="password"
-                  required
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                />
-              </Field>
+                <Field label="新密码（至少 8 位）">
+                  <Input
+                    type="password"
+                    required
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                  />
+                </Field>
 
-              <div className="pt-1">
-                <Button type="submit" variant="primary" icon={Key}>
-                  更新密码
-                </Button>
-              </div>
+                <div className="pt-1">
+                  <Button type="submit" variant="primary" icon={Key}>
+                    更新密码
+                  </Button>
+                </div>
 
-              <div className="text-xs text-fg-3 pt-1">
-                如忘记密码，可在服务器本地运行：
-                <code className="block mt-1.5 px-2.5 py-1.5 rounded-md bg-surface-2 border border-line text-fg font-mono">
-                  {linux ? 'sudo /usr/local/bin/mo-server-panel' : 'mo-server-panel.exe'} reset-password --password 新密码
-                </code>
-              </div>
-            </form>
-          </Card>
+                <div className="text-xs text-fg-3 pt-1">
+                  如忘记密码，可在服务器本地运行：
+                  <code className="block mt-1.5 px-2.5 py-1.5 rounded-md bg-surface-2 border border-line text-fg font-mono">
+                    {linux ? 'sudo /usr/local/bin/mo-server-panel' : 'mo-server-panel.exe'} reset-password --password 新密码
+                  </code>
+                </div>
+              </form>
+            </Card>
+          )}
         </div>
+
+        {!isRemote && <FleetSettings fleet={fleet} port={settings?.port ?? port} onFleetChange={onFleetChange} />}
 
         {/* Network Proxy Settings */}
         <Card

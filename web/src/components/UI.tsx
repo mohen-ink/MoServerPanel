@@ -1,8 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Info,
   Loader2,
   LucideIcon,
@@ -36,11 +39,12 @@ export interface ConfirmOptions {
 
 interface ToastContextVal {
   showToast: (type: ToastType, message: string) => void;
+  dismissConfirm: () => void;
 }
 
 type ConfirmFn = (opts: ConfirmOptions) => Promise<boolean>;
 
-const ToastContext = createContext<ToastContextVal>({ showToast: () => {} });
+const ToastContext = createContext<ToastContextVal>({ showToast: () => {}, dismissConfirm: () => {} });
 const ConfirmContext = createContext<ConfirmFn>(async () => false);
 
 export const useToast = () => useContext(ToastContext);
@@ -53,7 +57,6 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     resolve: (ok: boolean) => void;
   } | null>(null);
   const confirmRef = useRef<typeof confirmState>(null);
-  confirmRef.current = confirmState;
 
   const showToast = useCallback((type: ToastType, message: string) => {
     const id = Date.now() + Math.random();
@@ -68,19 +71,20 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (confirmRef.current) {
         confirmRef.current.resolve(false);
       }
-      setConfirmState({ opts, resolve });
+      confirmRef.current = { opts, resolve };
+      setConfirmState(confirmRef.current);
     });
   }, []);
 
   const handleConfirmResult = useCallback((ok: boolean) => {
-    setConfirmState((prev) => {
-      if (prev) prev.resolve(ok);
-      return null;
-    });
+    confirmRef.current?.resolve(ok);
+    confirmRef.current = null;
+    setConfirmState(null);
   }, []);
+  const dismissConfirm = useCallback(() => handleConfirmResult(false), [handleConfirmResult]);
 
   return (
-    <ToastContext.Provider value={{ showToast }}>
+    <ToastContext.Provider value={{ showToast, dismissConfirm }}>
       <ConfirmContext.Provider value={confirm}>
         {children}
 
@@ -204,6 +208,33 @@ export const Button: React.FC<ButtonProps> = ({
     </button>
   );
 };
+
+export function CopyButton({ text }: { text: string }) {
+  const { showToast } = useToast();
+  const copy = async () => {
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        // HTTP panels outside localhost have no Clipboard API.
+        const field = document.createElement('textarea');
+        field.value = text;
+        field.className = 'fixed top-0 opacity-0';
+        document.body.appendChild(field);
+        try {
+          field.select();
+          if (!document.execCommand('copy')) throw new Error();
+        } finally {
+          field.remove();
+        }
+      }
+      showToast('success', '已复制');
+    } catch {
+      showToast('error', '复制失败，请手动复制');
+    }
+  };
+  return <Button size="sm" icon={Copy} onClick={copy}>复制</Button>;
+}
 
 export interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   icon: LucideIcon;
@@ -330,13 +361,14 @@ export const inputBase =
 
 export const Field: React.FC<{
   label: string;
+  htmlFor?: string;
   hint?: React.ReactNode;
   required?: boolean;
   className?: string;
   children: React.ReactNode;
-}> = ({ label, hint, required, className, children }) => (
+}> = ({ label, htmlFor, hint, required, className, children }) => (
   <div className={className}>
-    <label className="block text-[13px] font-medium text-fg mb-1.5">
+    <label htmlFor={htmlFor} className="block text-[13px] font-medium text-fg mb-1.5">
       {label}
       {required && <span className="text-danger ml-0.5">*</span>}
     </label>
@@ -395,30 +427,278 @@ export interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectE
   mono?: boolean;
 }
 
+interface ParsedOption {
+  value: string;
+  label: React.ReactNode;
+  disabled?: boolean;
+}
+
+function extractSelectOptions(children: React.ReactNode): ParsedOption[] {
+  const options: ParsedOption[] = [];
+  const walk = (nodes: React.ReactNode) => {
+    React.Children.forEach(nodes, (child) => {
+      if (!React.isValidElement(child)) return;
+      if (child.type === React.Fragment) {
+        walk((child.props as { children?: React.ReactNode }).children);
+        return;
+      }
+      if (child.type === 'option') {
+        const props = child.props as React.OptionHTMLAttributes<HTMLOptionElement>;
+        const rawVal = props.value ?? (typeof props.children === 'string' || typeof props.children === 'number' ? String(props.children) : '');
+        options.push({
+          value: String(rawVal),
+          label: props.children ?? String(rawVal),
+          disabled: props.disabled,
+        });
+      }
+    });
+  };
+  walk(children);
+  return options;
+}
+
 export const Select: React.FC<SelectProps> = ({
   size = 'md',
   wrapperClassName,
   mono,
   className,
   children,
+  value,
+  defaultValue,
+  onChange,
+  disabled,
+  multiple,
+  id,
+  name,
+  'aria-label': ariaLabel,
+  title,
   ...rest
 }) => {
   const heightCls = size === 'sm' ? 'h-8' : 'h-9';
+  const [open, setOpen] = useState(false);
+  const [internalValue, setInternalValue] = useState(() => (defaultValue != null ? String(defaultValue) : ''));
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; width: number; above: boolean } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const options = extractSelectOptions(children);
+  const currentValue = value !== undefined ? String(value) : internalValue;
+  const selectedIndex = options.findIndex((o) => o.value === currentValue);
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : options[0];
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const estHeight = Math.min(options.length * 36 + 12, 260);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const above = spaceBelow < estHeight + 12 && rect.top > estHeight + 12;
+    const width = Math.max(rect.width, 136);
+    const left = Math.min(rect.left, Math.max(8, window.innerWidth - width - 8));
+    setPos(
+      above
+        ? { bottom: window.innerHeight - rect.top + 6, left, width, above: true }
+        : { top: rect.bottom + 6, left, width, above: false }
+    );
+  }, [options.length]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onScroll = (e: Event) => {
+      if (menuRef.current?.contains(e.target as Node | null)) return;
+      setOpen(false);
+    };
+    const onResize = () => updatePosition();
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [open, updatePosition]);
+
+  if (multiple) {
+    return (
+      <div className={cn('relative', wrapperClassName || 'w-full')}>
+        <select
+          id={id}
+          name={name}
+          multiple
+          disabled={disabled}
+          value={value}
+          defaultValue={defaultValue}
+          onChange={onChange}
+          aria-label={ariaLabel}
+          title={title}
+          className={cn(inputBase, 'px-3 py-1.5', mono && 'font-mono', className)}
+          {...rest}
+        >
+          {children}
+        </select>
+      </div>
+    );
+  }
+
+  const commit = (opt: ParsedOption) => {
+    if (opt.disabled) return;
+    if (value === undefined) setInternalValue(opt.value);
+    if (onChange && opt.value !== currentValue) {
+      const synthetic = {
+        target: { value: opt.value, name: name || '' },
+        currentTarget: { value: opt.value, name: name || '' },
+      } as React.ChangeEvent<HTMLSelectElement>;
+      onChange(synthetic);
+    }
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const moveFocus = (delta: number) => {
+    if (!options.length) return;
+    let idx = activeIdx >= 0 ? activeIdx : Math.max(selectedIndex, 0);
+    for (let i = 0; i < options.length; i++) {
+      idx = (idx + delta + options.length) % options.length;
+      if (!options[idx].disabled) {
+        setActiveIdx(idx);
+        return;
+      }
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    if (e.key === 'Escape') {
+      if (open) {
+        e.preventDefault();
+        setOpen(false);
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open) {
+        setActiveIdx(Math.max(selectedIndex, 0));
+        setOpen(true);
+      } else {
+        moveFocus(1);
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) {
+        setActiveIdx(Math.max(selectedIndex, 0));
+        setOpen(true);
+      } else {
+        moveFocus(-1);
+      }
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && open) {
+      e.preventDefault();
+      const target = options[activeIdx >= 0 ? activeIdx : selectedIndex];
+      if (target) commit(target);
+    }
+  };
+
   return (
     <div className={cn('relative', wrapperClassName || 'w-full')}>
-      <select
+      <button
+        ref={triggerRef}
+        id={id}
+        type="button"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        title={title}
+        disabled={disabled}
+        onClick={() => {
+          if (disabled) return;
+          if (!open) setActiveIdx(Math.max(selectedIndex, 0));
+          setOpen((v) => !v);
+        }}
+        onKeyDown={handleKeyDown}
         className={cn(
           inputBase,
           heightCls,
-          'pl-3 pr-8 appearance-none cursor-pointer',
+          'inline-flex items-center justify-between gap-2 px-3 text-left cursor-pointer whitespace-nowrap',
+          open && 'border-brand ring-3 ring-brand/15',
           mono && 'font-mono',
           className
         )}
-        {...rest}
       >
-        {children}
-      </select>
-      <ChevronDown className="w-4 h-4 text-fg-3 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <span className="truncate">{selected?.label ?? ''}</span>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            'size-3.5 text-fg-3 shrink-0 transition-transform duration-150',
+            open && 'rotate-180 text-fg-2'
+          )}
+        />
+      </button>
+      {open && pos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label={ariaLabel}
+            style={{
+              top: pos.top,
+              bottom: pos.bottom,
+              left: pos.left,
+              minWidth: pos.width,
+            }}
+            className={cn(
+              'fixed z-[100] rounded-xl bg-surface border border-line shadow-lg p-1.5 max-h-64 overflow-y-auto animate-dialog',
+              pos.above ? 'origin-bottom' : 'origin-top'
+            )}
+          >
+            {options.map((opt, idx) => {
+              const isSelected = opt.value === selected?.value;
+              const isHighlighted = idx === activeIdx;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  disabled={opt.disabled}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => commit(opt)}
+                  className={cn(
+                    'w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] text-left transition-colors whitespace-nowrap',
+                    opt.disabled
+                      ? 'opacity-45 cursor-not-allowed text-fg-3'
+                      : 'cursor-pointer',
+                    isSelected
+                      ? 'bg-brand-soft text-brand-fg font-medium'
+                      : isHighlighted
+                        ? 'bg-surface-2 text-fg'
+                        : 'text-fg hover:bg-surface-2'
+                  )}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  {isSelected && <Check className="size-3.5 shrink-0 text-brand" />}
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
@@ -861,19 +1141,20 @@ export const Modal: React.FC<{
       <div
         role="dialog"
         aria-modal="true"
+        aria-label={title}
         className={cn(
           'bg-surface border border-line rounded-xl shadow-2xl animate-dialog w-full max-h-[88vh] flex flex-col overflow-hidden',
           widthCls
         )}
       >
-        <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-line">
+        <div className="flex items-start justify-between gap-4 px-4 sm:px-6 pt-5 pb-4 border-b border-line">
           <div className="min-w-0">
             <h3 className="text-[15px] font-semibold text-fg">{title}</h3>
-            {description && <p className="text-xs text-fg-3 mt-1">{description}</p>}
+            {description && <p className="text-xs text-fg-2 mt-1 leading-relaxed">{description}</p>}
           </div>
           <IconButton icon={X} title="关闭弹窗" size="sm" onClick={onClose} />
         </div>
-        <div className="p-6 overflow-y-auto">{children}</div>
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain">{children}</div>
       </div>
     </div>
   );

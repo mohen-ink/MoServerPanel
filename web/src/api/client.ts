@@ -6,6 +6,7 @@ export interface AuthStatus {
 }
 
 export interface PlatformCapabilities {
+  panelVersion?: string;
   os: string;
   arch: string;
   version: string;
@@ -512,18 +513,50 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export const api = {
-  capabilities: () => request<PlatformCapabilities>('/api/system/capabilities'),
-  fail2banStatus: () => request<Fail2BanStatus>('/api/system/fail2ban'),
-  installFail2Ban: () => request<{ ok: boolean }>('/api/system/fail2ban/install', { method: 'POST' }),
-  unbanFail2BanIP: (jail: string, ip: string) => request<{ ok: boolean }>('/api/system/fail2ban/unban', {
-    method: 'POST',
-    body: JSON.stringify({ jail, ip }),
-  }),
-  saveJail: (policy: Fail2BanPolicy) => request<{ ok: boolean }>('/api/system/fail2ban/policy', {
-    method: 'PUT',
-    body: JSON.stringify({ policy }),
-  }),
+export interface FleetConfig {
+  mode: 'standalone' | 'hub' | 'agent';
+  instanceId: string;
+  publicUrl?: string;
+  hubUrl?: string;
+  managedOnly: boolean;
+}
+
+export interface NodeSnapshot extends SystemOverview {
+  panelVersion: string;
+  managedOnly: boolean;
+}
+
+export interface FleetNode {
+  id: string;
+  name: string;
+  remark: string;
+  revoked: boolean;
+  managedOnly: boolean;
+  os: string;
+  platform: string;
+  arch: string;
+  panelVersion: string;
+  createdAt: string;
+  lastSeen?: string;
+  status: 'pending' | 'online' | 'stale' | 'offline' | 'revoked';
+  connectedAt?: string;
+  snapshotAt?: string;
+  snapshot?: NodeSnapshot;
+}
+
+export interface FleetOverview {
+  hubId: string;
+  local: NodeSnapshot;
+  nodes: FleetNode[];
+}
+
+export interface FleetInvitation {
+  nodeId: string;
+  token: string;
+  expiresAt: string;
+}
+
+export const hubApi = {
   // Auth
   authStatus: () => request<AuthStatus>('/api/auth/status'),
   setup: (username: string, password: string) =>
@@ -542,294 +575,336 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ oldPassword, newPassword }),
     }),
-  // Security / Fail2Ban
-  securityOverview: () => request<SecurityOverview>('/api/security/overview'),
-  securityUpdatePolicy: (policy: SecurityConfig) =>
-    request<{ ok: boolean; policy: SecurityConfig }>('/api/security/policy', {
-      method: 'PUT',
-      body: JSON.stringify(policy),
-    }),
-  securityEnableAudit: () =>
-    request<{ ok: boolean; auditStatus: AuditPolicyStatus; message: string }>(
-      '/api/security/audit/enable',
-      { method: 'POST' }
-    ),
-  securitySyncFirewall: () =>
-    request<{ ok: boolean; message: string }>('/api/security/firewall/sync', { method: 'POST' }),
-  securityEnableFirewall: (payload: {
-    profiles: string[];
-    autoAllowEssentialPorts: boolean;
-  }) =>
-    request<{
-      ok: boolean;
-      enabledProfiles: string[];
-      createdRules: string[];
-      firewallStatus: SecurityFirewallStatus;
-      message: string;
-    }>('/api/security/firewall/enable', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  listBans: (namespace = '') =>
-    request<{ items: BanEntry[]; total?: number }>(
-      `/api/security/bans${namespace ? `?namespace=${encodeURIComponent(namespace)}` : ''}`
-    ),
-  createBan: (payload: {
-    target: string;
-    durationSeconds: number;
-    blockScope: 'all' | 'port';
-    targetPort?: number;
-    reason?: string;
-    firewallSync?: boolean;
-  }) =>
-    request<BanEntry>('/api/security/bans', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  makeBanPermanent: (id: string) =>
-    request<BanEntry>(`/api/security/bans/${id}/permanent`, { method: 'POST' }),
-  deleteBanById: (id: string) =>
-    request<{ ok: boolean }>(`/api/security/bans/${id}`, { method: 'DELETE' }),
-  unban: (namespace: string, ip: string) =>
-    request<{ ok: boolean }>('/api/security/bans', {
-      method: 'DELETE',
-      body: JSON.stringify({ namespace, ip }),
-    }),
-  unbanAll: () =>
-    request<{ ok: boolean; removed: number }>('/api/security/bans', {
-      method: 'DELETE',
-      body: JSON.stringify({ all: true }),
-    }),
-  listWhitelist: () =>
-    request<{ items: WhitelistEntry[]; ignorePrivateIps: boolean; clientIp: string }>(
-      '/api/security/whitelist'
-    ),
-  addWhitelist: (target: string, remark = '') =>
-    request<{ entry: WhitelistEntry; unbanned: number }>('/api/security/whitelist', {
-      method: 'POST',
-      body: JSON.stringify({ target, remark }),
-    }),
-  deleteWhitelist: (id: string) =>
-    request<{ ok: boolean }>(`/api/security/whitelist/${id}`, { method: 'DELETE' }),
-  listSecurityEvents: (params?: {
-    namespace?: string;
-    action?: string;
-    search?: string;
-    limit?: number;
-  }) => {
-    const qs = new URLSearchParams();
-    if (params?.namespace) qs.set('namespace', params.namespace);
-    if (params?.action) qs.set('action', params.action);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    const q = qs.toString();
-    return request<{ items: SecurityEvent[]; total: number }>(
-      `/api/security/events${q ? `?${q}` : ''}`
-    );
-  },
-  clearSecurityEvents: () =>
-    request<{ ok: boolean }>('/api/security/events', { method: 'DELETE' }),
 
-  // RDP Remote Desktop
-  rdpStatus: () => request<RDPStatus>('/api/rdp/status'),
-  rdpChangePort: (payload: { port: number; allowFirewall: boolean; restartService: boolean }) =>
-    request<RDPChangePortResult>('/api/rdp/port', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
+  fleetConfig: () => request<FleetConfig>('/api/fleet/config'),
+  updateFleetConfig: (payload: { mode?: 'hub' | 'standalone'; publicUrl?: string }) =>
+    request<FleetConfig>('/api/fleet/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  fleetOverview: () => request<FleetOverview>('/api/fleet/overview'),
+  fleetNodes: () => request<{ nodes: FleetNode[] }>('/api/fleet/nodes'),
+  createEnrollment: (payload: { name: string; managedOnly: boolean }) =>
+    request<FleetInvitation>('/api/fleet/enrollments', { method: 'POST', body: JSON.stringify(payload) }),
+  patchNode: (id: string, payload: { name?: string; remark?: string }) =>
+    request<{ ok: boolean }>(`/api/fleet/nodes/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify(payload),
     }),
-  rdpRestart: () =>
-    request<{ ok: boolean; status: RDPStatus; message: string }>('/api/rdp/restart', {
+  revokeNode: (id: string) =>
+    request<{ ok: boolean }>(`/api/fleet/nodes/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
+  deleteNode: (id: string) =>
+    request<{ ok: boolean }>(`/api/fleet/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+};
+
+export function createNodeClient(nodeId: string | null) {
+  const prefix = nodeId ? '/api/nodes/' + encodeURIComponent(nodeId) + '/proxy' : '/api';
+  const nodeRequest = <T>(path: string, init?: RequestInit) => request<T>(prefix + path, init);
+  return Object.freeze({
+    terminalURL: ({ shell, cols, rows }: { shell: string; cols: number; rows: number }) => {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const query = new URLSearchParams({ shell, cols: String(cols), rows: String(rows) });
+      return `${protocol}//${window.location.host}${prefix}/terminal/ws?${query}`;
+    },
+    capabilities: (signal?: AbortSignal) => nodeRequest<PlatformCapabilities>('/system/capabilities', { signal }),
+    fail2banStatus: () => nodeRequest<Fail2BanStatus>('/system/fail2ban'),
+    installFail2Ban: () => nodeRequest<{ ok: boolean }>('/system/fail2ban/install', { method: 'POST' }),
+    unbanFail2BanIP: (jail: string, ip: string) => nodeRequest<{ ok: boolean }>('/system/fail2ban/unban', {
       method: 'POST',
+      body: JSON.stringify({ jail, ip }),
     }),
-  rdpDisconnectSession: (sessionId: number) =>
-    request<{ ok: boolean }>(`/api/rdp/sessions/${sessionId}/disconnect`, { method: 'POST' }),
-  rdpLogoffSession: (sessionId: number) =>
-    request<{ ok: boolean }>(`/api/rdp/sessions/${sessionId}/logoff`, { method: 'POST' }),
-  rdpHistory: (limit = 100) =>
-    request<{ items: RDPLoginHistoryEntry[]; total: number }>(`/api/rdp/history?limit=${limit}`),
-  rdpAccounts: () => request<RDPAccountsOverview>('/api/rdp/accounts'),
-  rdpUpdateLockoutPolicy: (payload: LockoutPolicy) =>
-    request<{ ok: boolean; policy: LockoutPolicy; message: string }>(
-      '/api/rdp/accounts/lockout-policy',
-      {
+    saveJail: (policy: Fail2BanPolicy) => nodeRequest<{ ok: boolean }>('/system/fail2ban/policy', {
+      method: 'PUT',
+      body: JSON.stringify({ policy }),
+    }),
+    // Security / Fail2Ban
+    securityOverview: () => nodeRequest<SecurityOverview>('/security/overview'),
+    securityUpdatePolicy: (policy: SecurityConfig) =>
+      nodeRequest<{ ok: boolean; policy: SecurityConfig }>('/security/policy', {
+        method: 'PUT',
+        body: JSON.stringify(policy),
+      }),
+    securityEnableAudit: () =>
+      nodeRequest<{ ok: boolean; auditStatus: AuditPolicyStatus; message: string }>(
+        '/security/audit/enable',
+        { method: 'POST' }
+      ),
+    securitySyncFirewall: () =>
+      nodeRequest<{ ok: boolean; message: string }>('/security/firewall/sync', { method: 'POST' }),
+    securityEnableFirewall: (payload: {
+      profiles: string[];
+      autoAllowEssentialPorts: boolean;
+    }) =>
+      nodeRequest<{
+        ok: boolean;
+        enabledProfiles: string[];
+        createdRules: string[];
+        firewallStatus: SecurityFirewallStatus;
+        message: string;
+      }>('/security/firewall/enable', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    listBans: (namespace = '') =>
+      nodeRequest<{ items: BanEntry[]; total?: number }>(
+        `/security/bans${namespace ? `?namespace=${encodeURIComponent(namespace)}` : ''}`
+      ),
+    createBan: (payload: {
+      target: string;
+      durationSeconds: number;
+      blockScope: 'all' | 'port';
+      targetPort?: number;
+      reason?: string;
+      firewallSync?: boolean;
+    }) =>
+      nodeRequest<BanEntry>('/security/bans', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    makeBanPermanent: (id: string) =>
+      nodeRequest<BanEntry>(`/security/bans/${id}/permanent`, { method: 'POST' }),
+    deleteBanById: (id: string) =>
+      nodeRequest<{ ok: boolean }>(`/security/bans/${id}`, { method: 'DELETE' }),
+    unban: (namespace: string, ip: string) =>
+      nodeRequest<{ ok: boolean }>('/security/bans', {
+        method: 'DELETE',
+        body: JSON.stringify({ namespace, ip }),
+      }),
+    unbanAll: () =>
+      nodeRequest<{ ok: boolean; removed: number }>('/security/bans', {
+        method: 'DELETE',
+        body: JSON.stringify({ all: true }),
+      }),
+    listWhitelist: () =>
+      nodeRequest<{ items: WhitelistEntry[]; ignorePrivateIps: boolean; clientIp: string }>(
+        '/security/whitelist'
+      ),
+    addWhitelist: (target: string, remark = '') =>
+      nodeRequest<{ entry: WhitelistEntry; unbanned: number }>('/security/whitelist', {
+        method: 'POST',
+        body: JSON.stringify({ target, remark }),
+      }),
+    deleteWhitelist: (id: string) =>
+      nodeRequest<{ ok: boolean }>(`/security/whitelist/${id}`, { method: 'DELETE' }),
+    listSecurityEvents: (params?: {
+      namespace?: string;
+      action?: string;
+      search?: string;
+      limit?: number;
+    }) => {
+      const qs = new URLSearchParams();
+      if (params?.namespace) qs.set('namespace', params.namespace);
+      if (params?.action) qs.set('action', params.action);
+      if (params?.search) qs.set('search', params.search);
+      if (params?.limit) qs.set('limit', String(params.limit));
+      const q = qs.toString();
+      return nodeRequest<{ items: SecurityEvent[]; total: number }>(
+        `/security/events${q ? `?${q}` : ''}`
+      );
+    },
+    clearSecurityEvents: () =>
+      nodeRequest<{ ok: boolean }>('/security/events', { method: 'DELETE' }),
+
+    // RDP Remote Desktop
+    rdpStatus: () => nodeRequest<RDPStatus>('/rdp/status'),
+    rdpChangePort: (payload: { port: number; allowFirewall: boolean; restartService: boolean }) =>
+      nodeRequest<RDPChangePortResult>('/rdp/port', {
         method: 'PUT',
         body: JSON.stringify(payload),
-      }
-    ),
-  rdpUnlockAccount: (username: string) =>
-    request<{ ok: boolean; message: string }>('/api/rdp/accounts/unlock', {
-      method: 'POST',
-      body: JSON.stringify({ username }),
-    }),
-
-  // Dashboard & Settings
-  dashboard: () => request<DashboardData>('/api/dashboard'),
-  getSettings: () => request<SettingsData>('/api/settings'),
-  updateSettings: (listenAddr: string, port: number) =>
-    request<{ ok: boolean; message: string }>('/api/settings', {
-      method: 'PUT',
-      body: JSON.stringify({ listenAddr, port }),
-    }),
-  updateProxySettings: (mode: 'auto' | 'custom' | 'direct', url: string) =>
-    request<{ ok: boolean; proxy: ProxyConfig; message: string }>('/api/settings/proxy', {
-      method: 'PUT',
-      body: JSON.stringify({ mode, url }),
-    }),
-
-  // Firewall
-  listFirewallRules: () => request<{ items: FirewallRule[]; isAdmin: boolean }>('/api/firewall/rules'),
-  createFirewallRule: (payload: Partial<FirewallRule>) =>
-    request<FirewallRule>('/api/firewall/rules', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateFirewallRule: (id: string, payload: Partial<FirewallRule>) =>
-    request<FirewallRule>(`/api/firewall/rules/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  toggleFirewallRule: (id: string, enabled: boolean) =>
-    request<FirewallRule>(`/api/firewall/rules/${id}/toggle`, {
-      method: 'POST',
-      body: JSON.stringify({ enabled }),
-    }),
-  deleteFirewallRule: (id: string) =>
-    request<{ ok: boolean }>(`/api/firewall/rules/${id}`, { method: 'DELETE' }),
-  listListeningPorts: () => request<{ items: ListeningPort[]; isAdmin: boolean }>('/api/firewall/ports'),
-  listSystemFirewallRules: () => request<{ items: SystemFirewallRule[] }>('/api/firewall/system-rules'),
-  changeSystemRule: (id: string, rule?: Partial<FirewallRule>) =>
-    request<{ ok: boolean }>(`/api/firewall/system-rules/${encodeURIComponent(id)}`, {
-      method: rule ? 'PUT' : 'DELETE',
-      body: rule ? JSON.stringify(rule) : undefined,
-    }),
-
-  // Nginx
-  nginxStatus: () => request<NginxStatus>('/api/nginx/status'),
-  installNginx: () => request<NginxStatus>('/api/nginx/install', { method: 'POST' }),
-  nginxStart: () => request<NginxStatus>('/api/nginx/start', { method: 'POST' }),
-  nginxStop: () => request<NginxStatus>('/api/nginx/stop', { method: 'POST' }),
-  nginxRestart: () => request<NginxStatus>('/api/nginx/restart', { method: 'POST' }),
-  nginxReload: () => request<NginxStatus>('/api/nginx/reload', { method: 'POST' }),
-  nginxTest: () => request<{ ok: boolean; output: string }>('/api/nginx/test', { method: 'POST' }),
-  nginxSettings: (autoStart: boolean, customPath?: string) =>
-    request<NginxStatus>('/api/nginx/settings', {
-      method: 'PUT',
-      body: JSON.stringify(
-        customPath === undefined ? { autoStart } : { autoStart, customPath }
+      }),
+    rdpRestart: () =>
+      nodeRequest<{ ok: boolean; status: RDPStatus; message: string }>('/rdp/restart', {
+        method: 'POST',
+      }),
+    rdpDisconnectSession: (sessionId: number) =>
+      nodeRequest<{ ok: boolean }>(`/rdp/sessions/${sessionId}/disconnect`, { method: 'POST' }),
+    rdpLogoffSession: (sessionId: number) =>
+      nodeRequest<{ ok: boolean }>(`/rdp/sessions/${sessionId}/logoff`, { method: 'POST' }),
+    rdpHistory: (limit = 100) =>
+      nodeRequest<{ items: RDPLoginHistoryEntry[]; total: number }>(`/rdp/history?limit=${limit}`),
+    rdpAccounts: () => nodeRequest<RDPAccountsOverview>('/rdp/accounts'),
+    rdpUpdateLockoutPolicy: (payload: LockoutPolicy) =>
+      nodeRequest<{ ok: boolean; policy: LockoutPolicy; message: string }>(
+        '/rdp/accounts/lockout-policy',
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
       ),
-    }),
-  nginxLogs: (type: 'access' | 'error', lines = 200) =>
-    request<{ type: string; content: string }>(`/api/nginx/logs?type=${type}&lines=${lines}`),
-  listNginxSites: () =>
-    request<{ items: ProxySite[]; status: NginxStatus; isAdmin?: boolean }>('/api/nginx/sites'),
-  createNginxSite: (payload: ProxySiteInput) =>
-    request<ProxySiteMutationResult>('/api/nginx/sites', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateNginxSite: (id: string, payload: ProxySiteInput) =>
-    request<ProxySiteMutationResult>(`/api/nginx/sites/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  deleteNginxSite: (id: string) =>
-    request<{ ok: boolean }>(`/api/nginx/sites/${id}`, { method: 'DELETE' }),
-  previewNginxSite: (id: string) =>
-    request<{ config: string }>(`/api/nginx/sites/${id}/preview`),
-  allowNginxSiteFirewall: (id: string) =>
-    request<SiteFirewallResult>(`/api/nginx/sites/${id}/allow-firewall`, { method: 'POST' }),
+    rdpUnlockAccount: (username: string) =>
+      nodeRequest<{ ok: boolean; message: string }>('/rdp/accounts/unlock', {
+        method: 'POST',
+        body: JSON.stringify({ username }),
+      }),
 
-  // Certificates & DNS Accounts
-  listCerts: () => request<{ items: Certificate[] }>('/api/certs'),
-  uploadManualCert: (payload: { name: string; certPem: string; keyPem: string }) =>
-    request<Certificate>('/api/certs/manual', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  issueACMECert: (payload: {
-    name: string;
-    domains: string[];
-    email: string;
-    challenge: string;
-    dnsAccountId?: string;
-    providerConfig?: Record<string, string>;
-    autoRenew: boolean;
-    staging?: boolean;
-  }) =>
-    request<Certificate>('/api/certs/acme', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateCert: (
-    id: string,
-    payload: {
-      name?: string;
-      autoRenew?: boolean;
-      acmeEmail?: string;
-      challenge?: string;
+    // Dashboard & Settings
+    dashboard: () => nodeRequest<DashboardData>('/dashboard'),
+    getSettings: () => nodeRequest<SettingsData>('/settings'),
+    updateSettings: (listenAddr: string, port: number) =>
+      nodeRequest<{ ok: boolean; message: string }>('/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ listenAddr, port }),
+      }),
+    updateProxySettings: (mode: 'auto' | 'custom' | 'direct', url: string) =>
+      nodeRequest<{ ok: boolean; proxy: ProxyConfig; message: string }>('/settings/proxy', {
+        method: 'PUT',
+        body: JSON.stringify({ mode, url }),
+      }),
+
+    // Firewall
+    listFirewallRules: () => nodeRequest<{ items: FirewallRule[]; isAdmin: boolean }>('/firewall/rules'),
+    createFirewallRule: (payload: Partial<FirewallRule>) =>
+      nodeRequest<FirewallRule>('/firewall/rules', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    updateFirewallRule: (id: string, payload: Partial<FirewallRule>) =>
+      nodeRequest<FirewallRule>(`/firewall/rules/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    toggleFirewallRule: (id: string, enabled: boolean) =>
+      nodeRequest<FirewallRule>(`/firewall/rules/${id}/toggle`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      }),
+    deleteFirewallRule: (id: string) =>
+      nodeRequest<{ ok: boolean }>(`/firewall/rules/${id}`, { method: 'DELETE' }),
+    listListeningPorts: () => nodeRequest<{ items: ListeningPort[]; isAdmin: boolean }>('/firewall/ports'),
+    listSystemFirewallRules: () => nodeRequest<{ items: SystemFirewallRule[] }>('/firewall/system-rules'),
+    changeSystemRule: (id: string, rule?: Partial<FirewallRule>) =>
+      nodeRequest<{ ok: boolean }>(`/firewall/system-rules/${encodeURIComponent(id)}`, {
+        method: rule ? 'PUT' : 'DELETE',
+        body: rule ? JSON.stringify(rule) : undefined,
+      }),
+
+    // Nginx
+    nginxStatus: () => nodeRequest<NginxStatus>('/nginx/status'),
+    installNginx: () => nodeRequest<NginxStatus>('/nginx/install', { method: 'POST' }),
+    nginxStart: () => nodeRequest<NginxStatus>('/nginx/start', { method: 'POST' }),
+    nginxStop: () => nodeRequest<NginxStatus>('/nginx/stop', { method: 'POST' }),
+    nginxRestart: () => nodeRequest<NginxStatus>('/nginx/restart', { method: 'POST' }),
+    nginxReload: () => nodeRequest<NginxStatus>('/nginx/reload', { method: 'POST' }),
+    nginxTest: () => nodeRequest<{ ok: boolean; output: string }>('/nginx/test', { method: 'POST' }),
+    nginxSettings: (autoStart: boolean, customPath?: string) =>
+      nodeRequest<NginxStatus>('/nginx/settings', {
+        method: 'PUT',
+        body: JSON.stringify(
+          customPath === undefined ? { autoStart } : { autoStart, customPath }
+        ),
+      }),
+    nginxLogs: (type: 'access' | 'error', lines = 200) =>
+      nodeRequest<{ type: string; content: string }>(`/nginx/logs?type=${type}&lines=${lines}`),
+    listNginxSites: () =>
+      nodeRequest<{ items: ProxySite[]; status: NginxStatus; isAdmin?: boolean }>('/nginx/sites'),
+    createNginxSite: (payload: ProxySiteInput) =>
+      nodeRequest<ProxySiteMutationResult>('/nginx/sites', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    updateNginxSite: (id: string, payload: ProxySiteInput) =>
+      nodeRequest<ProxySiteMutationResult>(`/nginx/sites/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    deleteNginxSite: (id: string) =>
+      nodeRequest<{ ok: boolean }>(`/nginx/sites/${id}`, { method: 'DELETE' }),
+    previewNginxSite: (id: string) =>
+      nodeRequest<{ config: string }>(`/nginx/sites/${id}/preview`),
+    allowNginxSiteFirewall: (id: string) =>
+      nodeRequest<SiteFirewallResult>(`/nginx/sites/${id}/allow-firewall`, { method: 'POST' }),
+
+    // Certificates & DNS Accounts
+    listCerts: () => nodeRequest<{ items: Certificate[] }>('/certs'),
+    uploadManualCert: (payload: { name: string; certPem: string; keyPem: string }) =>
+      nodeRequest<Certificate>('/certs/manual', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    issueACMECert: (payload: {
+      name: string;
+      domains: string[];
+      email: string;
+      challenge: string;
       dnsAccountId?: string;
-    }
-  ) =>
-    request<Certificate>(`/api/certs/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  renewCert: (id: string) => request<Certificate>(`/api/certs/${id}/renew`, { method: 'POST' }),
-  deleteCert: (id: string) => request<{ ok: boolean }>(`/api/certs/${id}`, { method: 'DELETE' }),
+      providerConfig?: Record<string, string>;
+      autoRenew: boolean;
+      staging?: boolean;
+    }) =>
+      nodeRequest<Certificate>('/certs/acme', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    updateCert: (
+      id: string,
+      payload: {
+        name?: string;
+        autoRenew?: boolean;
+        acmeEmail?: string;
+        challenge?: string;
+        dnsAccountId?: string;
+      }
+    ) =>
+      nodeRequest<Certificate>(`/certs/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    renewCert: (id: string) => nodeRequest<Certificate>(`/certs/${id}/renew`, { method: 'POST' }),
+    deleteCert: (id: string) => nodeRequest<{ ok: boolean }>(`/certs/${id}`, { method: 'DELETE' }),
 
-  listDNSAccounts: () => request<{ items: DNSAccount[] }>('/api/dns-accounts'),
-  createDNSAccount: (payload: {
-    name: string;
-    provider: string;
-    config: Record<string, string>;
-    remark?: string;
-  }) =>
-    request<DNSAccount>('/api/dns-accounts', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateDNSAccount: (
-    id: string,
-    payload: {
+    listDNSAccounts: () => nodeRequest<{ items: DNSAccount[] }>('/dns-accounts'),
+    createDNSAccount: (payload: {
       name: string;
       provider: string;
       config: Record<string, string>;
       remark?: string;
-    }
-  ) =>
-    request<DNSAccount>(`/api/dns-accounts/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  deleteDNSAccount: (id: string) =>
-    request<{ ok: boolean }>(`/api/dns-accounts/${id}`, { method: 'DELETE' }),
+    }) =>
+      nodeRequest<DNSAccount>('/dns-accounts', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    updateDNSAccount: (
+      id: string,
+      payload: {
+        name: string;
+        provider: string;
+        config: Record<string, string>;
+        remark?: string;
+      }
+    ) =>
+      nodeRequest<DNSAccount>(`/dns-accounts/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    deleteDNSAccount: (id: string) =>
+      nodeRequest<{ ok: boolean }>(`/dns-accounts/${id}`, { method: 'DELETE' }),
 
-  // SSH
-  sshStatus: () => request<SSHStatus>('/api/ssh/status'),
-  sshUpdateConfig: (payload: {
-    autoStart: boolean;
-    listenAddr: string;
-    port: number;
-    username: string;
-    password?: string;
-    defaultShell: string;
-    workDir: string;
-    enableSftp: boolean;
-  }) =>
-    request<SSHStatus>('/api/ssh/config', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-  sshStart: () => request<SSHStatus>('/api/ssh/start', { method: 'POST' }),
-  sshStop: () => request<SSHStatus>('/api/ssh/stop', { method: 'POST' }),
-  sshKickSession: (id: string) =>
-    request<{ ok: boolean }>(`/api/ssh/sessions/${id}/kick`, { method: 'POST' }),
+    // SSH
+    sshStatus: () => nodeRequest<SSHStatus>('/ssh/status'),
+    sshUpdateConfig: (payload: {
+      autoStart: boolean;
+      listenAddr: string;
+      port: number;
+      username: string;
+      password?: string;
+      defaultShell: string;
+      workDir: string;
+      enableSftp: boolean;
+    }) =>
+      nodeRequest<SSHStatus>('/ssh/config', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    sshStart: () => nodeRequest<SSHStatus>('/ssh/start', { method: 'POST' }),
+    sshStop: () => nodeRequest<SSHStatus>('/ssh/stop', { method: 'POST' }),
+    sshKickSession: (id: string) =>
+      nodeRequest<{ ok: boolean }>(`/ssh/sessions/${id}/kick`, { method: 'POST' }),
 
-  // Self-update (GitHub Releases)
-  updateCheck: () => request<UpdateCheckResult>('/api/update/check'),
-  updateStatus: () => request<UpdateStatus>('/api/update/status'),
-  updateApply: () => request<UpdateStatus>('/api/update/apply', { method: 'POST' }),
-};
+    // Self-update (GitHub Releases)
+    updateCheck: () => nodeRequest<UpdateCheckResult>('/update/check'),
+    updateStatus: () => nodeRequest<UpdateStatus>('/update/status'),
+    updateApply: () => nodeRequest<UpdateStatus>('/update/apply', { method: 'POST' }),
+  });
+}
+
+export type NodeClient = ReturnType<typeof createNodeClient>;
+export const api = createNodeClient(null);
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';

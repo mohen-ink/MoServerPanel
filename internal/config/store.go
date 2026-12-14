@@ -15,6 +15,7 @@ type Store struct {
 	mu             sync.RWMutex
 	dataDir        string
 	cfg            PanelConfig
+	fleet          FleetRecords
 	proxies        []ProxySite
 	certs          []Certificate
 	dnsAccounts    []DNSAccount
@@ -96,6 +97,7 @@ func (s *Store) loadAll() error {
 			return err
 		}
 		s.cfg = DefaultPanelConfig(secret)
+		s.cfg.Fleet = FleetConfig{Mode: "standalone", InstanceID: rand.Text()}
 		if err := atomicWriteJSON(cfgPath, s.cfg); err != nil {
 			return err
 		}
@@ -104,6 +106,14 @@ func (s *Store) loadAll() error {
 			return fmt.Errorf("load config.json: %w", err)
 		}
 		changed := false
+		if s.cfg.Fleet.InstanceID == "" {
+			s.cfg.Fleet.InstanceID = rand.Text()
+			changed = true
+		}
+		if s.cfg.Fleet.Mode == "" {
+			s.cfg.Fleet.Mode = "standalone"
+			changed = true
+		}
 		if s.cfg.Auth.JWTSecret == "" {
 			secret, err := randomHex(32)
 			if err != nil {
@@ -161,6 +171,9 @@ func (s *Store) loadAll() error {
 		}
 	}
 
+	if err := readJSONIfExists(filepath.Join(s.StoreDir(), "fleet_nodes.json"), &s.fleet); err != nil {
+		return fmt.Errorf("load fleet_nodes.json: %w", err)
+	}
 	if err := readJSONIfExists(filepath.Join(s.StoreDir(), "proxies.json"), &s.proxies); err != nil {
 		return fmt.Errorf("load proxies.json: %w", err)
 	}

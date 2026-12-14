@@ -9,7 +9,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { api, Certificate, DNSAccount, formatDate } from '../api/client';
+import { Certificate, DNSAccount, formatDate } from '../api/client';
+import { useNode } from '../contexts/NodeContext';
 import {
   Alert,
   Badge,
@@ -66,6 +67,7 @@ const emptyDnsForm = {
 };
 
 export const CertsPage: React.FC = () => {
+  const { api } = useNode();
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
 

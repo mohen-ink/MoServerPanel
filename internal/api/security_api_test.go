@@ -22,6 +22,10 @@ import (
 	"github.com/mohen-ink/MoServerPanel/internal/updater"
 )
 
+func fleetTestPlatform(store *config.Store, limiter *auth.RateLimiter) PlatformServices {
+	return WindowsServices(sshserver.NewManager(store, limiter), nil)
+}
+
 type noopFirewallBackend struct {
 	syncs int
 }

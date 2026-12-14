@@ -148,6 +148,12 @@
   animation: wsp-page-in 0.2s ease-out;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .animate-overlay, .animate-dialog, .animate-toast, .animate-page {
+    animation: none;
+  }
+}
+
 /* Custom sleek scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

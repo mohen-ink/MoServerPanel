@@ -7,9 +7,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/fleet/': 'http://127.0.0.1:8900',
       '/api': {
         target: 'http://127.0.0.1:8900',
-        changeOrigin: true,
+        // Preserve the browser host for the terminal's same-origin check.
+        changeOrigin: false,
         ws: true,
       },
     },

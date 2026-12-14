@@ -19,6 +19,7 @@ import (
 	"github.com/mohen-ink/MoServerPanel/internal/auth"
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 	"github.com/mohen-ink/MoServerPanel/internal/firewall"
+	"github.com/mohen-ink/MoServerPanel/internal/fleet"
 	"github.com/mohen-ink/MoServerPanel/internal/netproxy"
 	"github.com/mohen-ink/MoServerPanel/internal/nginx"
 	"github.com/mohen-ink/MoServerPanel/internal/security"
@@ -39,6 +40,11 @@ func main() {
 			return
 		}
 		switch os.Args[1] {
+		case "fleet":
+			if err := fleetCmd(os.Args[2:], os.Stdin, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+				log.Fatal(err)
+			}
+			return
 		case "version", "-v", "--version":
 			fmt.Printf("MoServerPanel v%s\n", Version)
 			return
@@ -146,6 +152,20 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 	}
 
 	srv := api.NewServer(Version, store, authMgr, sysCollector, fwMgr, nginxMgr, acmeMgr, platform, secMgr, updaterMgr)
+	defer srv.Hub().CloseAll()
+	if cfg.Fleet.Mode == "agent" {
+		agent, err := fleet.StartAgent(runCtx, store, Version, sysCollector, srv.FleetHandler)
+		if err != nil {
+			return fmt.Errorf("start fleet agent: %w", err)
+		}
+		defer agent.Stop()
+		if cfg.Fleet.IsManagedOnly() {
+			log.Print("[fleet] 纯受管模式，已禁用本机面板监听")
+			<-runCtx.Done()
+			_ = nginxMgr.Stop()
+			return context.Canceled
+		}
+	}
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort(strings.Trim(listenAddr, "[]"), fmt.Sprint(port)),
 		Handler:           srv.Handler(),

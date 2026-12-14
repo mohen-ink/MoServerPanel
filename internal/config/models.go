@@ -3,6 +3,7 @@ package config
 import "time"
 
 type PanelConfig struct {
+	Fleet      FleetConfig    `json:"fleet,omitempty"`
 	ListenAddr string         `json:"listenAddr"`
 	Port       int            `json:"port"`
 	Auth       AuthConfig     `json:"auth"`
