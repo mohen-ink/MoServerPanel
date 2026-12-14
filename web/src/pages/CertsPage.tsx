@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Cloud,
+  Copy,
   Edit2,
   KeyRound,
   Plus,
@@ -47,12 +48,21 @@ const PROVIDER_LABELS: Record<string, string> = {
 const providerLabel = (provider?: string) =>
   (provider && PROVIDER_LABELS[provider.toLowerCase()]) || provider || '-';
 
+const maskCredential = (val?: string): string => {
+  const s = (val || '').trim();
+  if (!s) return '';
+  if (s.length <= 10) return '******';
+  return `${s.slice(0, 3)}****${s.slice(-4)}`;
+};
+
 const dnsCredentialSummary = (acc: DNSAccount): string => {
   if (acc.provider === 'cloudflare') {
-    return acc.config?.apiToken ? `API Token: ${acc.config.apiToken}` : '未配置';
+    return acc.config?.apiToken ? `API Token: ${maskCredential(acc.config.apiToken)}` : '未配置';
   }
   if (acc.provider === 'alidns') {
-    return acc.config?.accessKeyId ? `AccessKey ID: ${acc.config.accessKeyId}` : '未配置';
+    return acc.config?.accessKeyId
+      ? `AccessKey ID: ${maskCredential(acc.config.accessKeyId)}`
+      : '未配置';
   }
   return '-';
 };
@@ -164,12 +174,22 @@ export const CertsPage: React.FC = () => {
     setDnsForm({
       name: acc.name,
       provider: acc.provider,
-      cfApiToken: '',
-      aliKeyId: '',
-      aliKeySecret: '',
+      cfApiToken: acc.config?.apiToken || '',
+      aliKeyId: acc.config?.accessKeyId || '',
+      aliKeySecret: acc.config?.accessKeySecret || '',
       remark: acc.remark || '',
     });
     setDnsModalOpen(true);
+  };
+
+  const copySecretText = async (label: string, val: string) => {
+    if (!val.trim()) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast('success', `已复制 ${label}`);
+    } catch {
+      showToast('error', '复制失败，请手动选中复制');
+    }
   };
 
   const closeDnsModal = () => {
@@ -1048,56 +1068,68 @@ export const CertsPage: React.FC = () => {
           {dnsForm.provider === 'cloudflare' && (
             <Field
               label="Cloudflare API Token"
-              required={!editingDnsId}
-              hint={
-                editingDnsId
-                  ? '留空则保持已保存的 API Token 不变；填入新值后会立即生效并用于后续自动续期'
-                  : '建议创建仅授予目标域名 Zone:DNS:Edit 权限的 API Token'
-              }
+              required
+              hint="建议创建仅授予目标域名 Zone:DNS:Edit 权限的 API Token"
             >
-              <Input
-                mono
-                required={!editingDnsId}
-                type="password"
-                value={dnsForm.cfApiToken}
-                onChange={(e) => setDnsForm({ ...dnsForm, cfApiToken: e.target.value })}
-                placeholder={
-                  editingDnsId
-                    ? '留空保持不变，或输入新的 API Token'
-                    : '具有 Zone:DNS:Edit 权限的 API Token'
-                }
-              />
+              <div className="flex items-center gap-2">
+                <Input
+                  mono
+                  required
+                  value={dnsForm.cfApiToken}
+                  onChange={(e) => setDnsForm({ ...dnsForm, cfApiToken: e.target.value })}
+                  placeholder="具有 Zone:DNS:Edit 权限的 API Token"
+                />
+                {dnsForm.cfApiToken && (
+                  <IconButton
+                    icon={Copy}
+                    size="sm"
+                    title="复制 API Token"
+                    onClick={() => copySecretText('API Token', dnsForm.cfApiToken)}
+                  />
+                )}
+              </div>
             </Field>
           )}
 
           {dnsForm.provider === 'alidns' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Field
-                label="阿里云 AccessKey ID"
-                required={!editingDnsId}
-                hint={editingDnsId ? '留空保持不变' : undefined}
-              >
-                <Input
-                  mono
-                  required={!editingDnsId}
-                  value={dnsForm.aliKeyId}
-                  onChange={(e) => setDnsForm({ ...dnsForm, aliKeyId: e.target.value })}
-                  placeholder={editingDnsId ? '留空保持不变' : 'AccessKey ID'}
-                />
+              <Field label="阿里云 AccessKey ID" required>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    mono
+                    required
+                    value={dnsForm.aliKeyId}
+                    onChange={(e) => setDnsForm({ ...dnsForm, aliKeyId: e.target.value })}
+                    placeholder="AccessKey ID"
+                  />
+                  {dnsForm.aliKeyId && (
+                    <IconButton
+                      icon={Copy}
+                      size="sm"
+                      title="复制 AccessKey ID"
+                      onClick={() => copySecretText('AccessKey ID', dnsForm.aliKeyId)}
+                    />
+                  )}
+                </div>
               </Field>
-              <Field
-                label="阿里云 AccessKey Secret"
-                required={!editingDnsId}
-                hint={editingDnsId ? '留空保持不变' : undefined}
-              >
-                <Input
-                  mono
-                  required={!editingDnsId}
-                  type="password"
-                  value={dnsForm.aliKeySecret}
-                  onChange={(e) => setDnsForm({ ...dnsForm, aliKeySecret: e.target.value })}
-                  placeholder={editingDnsId ? '留空保持不变' : 'AccessKey Secret'}
-                />
+              <Field label="阿里云 AccessKey Secret" required>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    mono
+                    required
+                    value={dnsForm.aliKeySecret}
+                    onChange={(e) => setDnsForm({ ...dnsForm, aliKeySecret: e.target.value })}
+                    placeholder="AccessKey Secret"
+                  />
+                  {dnsForm.aliKeySecret && (
+                    <IconButton
+                      icon={Copy}
+                      size="sm"
+                      title="复制 AccessKey Secret"
+                      onClick={() => copySecretText('AccessKey Secret', dnsForm.aliKeySecret)}
+                    />
+                  )}
+                </div>
               </Field>
             </div>
           )}

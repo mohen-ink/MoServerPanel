@@ -87,6 +87,26 @@ func buildDNSAccountConfig(provider string, incoming, existing map[string]string
 	}
 }
 
+func cloneDNSAccount(acc config.DNSAccount) config.DNSAccount {
+	if len(acc.Config) > 0 {
+		copied := make(map[string]string, len(acc.Config))
+		for k, v := range acc.Config {
+			copied[k] = v
+		}
+		acc.Config = copied
+	}
+	return acc
+}
+
+func (m *Manager) ListDNSAccounts() []config.DNSAccount {
+	list := m.store.ListDNSAccounts()
+	out := make([]config.DNSAccount, len(list))
+	for i, acc := range list {
+		out[i] = cloneDNSAccount(acc)
+	}
+	return out
+}
+
 func (m *Manager) ListDNSAccountsSanitized() []config.DNSAccount {
 	list := m.store.ListDNSAccounts()
 	out := make([]config.DNSAccount, len(list))
@@ -126,7 +146,7 @@ func (m *Manager) CreateDNSAccount(in DNSAccountInput) (config.DNSAccount, error
 	}); err != nil {
 		return config.DNSAccount{}, err
 	}
-	return SanitizeDNSAccount(acc), nil
+	return cloneDNSAccount(acc), nil
 }
 
 func (m *Manager) UpdateDNSAccount(id string, in DNSAccountInput) (config.DNSAccount, error) {
@@ -185,7 +205,7 @@ func (m *Manager) UpdateDNSAccount(id string, in DNSAccountInput) (config.DNSAcc
 	}); err != nil {
 		return config.DNSAccount{}, err
 	}
-	return SanitizeDNSAccount(updated), nil
+	return cloneDNSAccount(updated), nil
 }
 
 func (m *Manager) DeleteDNSAccount(id string) error {

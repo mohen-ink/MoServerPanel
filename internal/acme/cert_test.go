@@ -94,8 +94,11 @@ func TestDNSAccountCRUDAndCertBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDNSAccount failed: %v", err)
 	}
-	if cfAcc.Config["apiToken"] == "cf_live_token_1234567890abcdef" {
-		t.Fatalf("expected apiToken to be masked in response, got raw token")
+	if cfAcc.Config["apiToken"] != "cf_live_token_1234567890abcdef" {
+		t.Fatalf("expected raw apiToken in response, got %q", cfAcc.Config["apiToken"])
+	}
+	if sanitized := mgr.ListDNSAccountsSanitized(); len(sanitized) != 1 || sanitized[0].Config["apiToken"] == "cf_live_token_1234567890abcdef" {
+		t.Fatalf("expected sanitized list to mask apiToken, got %+v", sanitized)
 	}
 
 	// Update name without re-entering token -> existing token must be preserved

@@ -80,7 +80,7 @@ func (s *Server) handleDeleteCert(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListDNSAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": s.acmeMgr.ListDNSAccountsSanitized(),
+		"items": s.acmeMgr.ListDNSAccounts(),
 	})
 }
 
