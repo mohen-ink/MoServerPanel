@@ -1,4 +1,4 @@
-﻿function Install-MoAgent {
+function Install-MoAgent {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Hub,

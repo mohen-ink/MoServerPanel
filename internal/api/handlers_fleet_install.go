@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"io"
 	"net/http"
+	"strings"
 )
 
 //go:embed install.sh
@@ -13,9 +14,10 @@ var installLinux string
 var installWindows string
 
 func installScript(script string) http.HandlerFunc {
+	clean := strings.TrimPrefix(script, "\ufeff")
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		io.WriteString(w, script)
+		io.WriteString(w, clean)
 	}
 }

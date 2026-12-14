@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- 修复 `/fleet/install.ps1` 因 UTF-8 BOM 导致 Windows PowerShell 5.1 执行 `irm ... | iex` 报 `function` 无法识别的问题。
+
 ## [0.2.4] - 2026-12-14
 
 ### Added

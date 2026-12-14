@@ -36,6 +36,9 @@ func TestFleetInstallScripts(t *testing.T) {
 				t.Errorf("POST %s: got %d", path, post.Code)
 			}
 			body := rec.Body.String()
+			if strings.HasPrefix(body, "\ufeff") {
+				t.Errorf("%s must not start with UTF-8 BOM", path)
+			}
 			for _, want := range append(required, "--help", "SHA256SUMS.txt", "service install", "service restart") {
 				if !strings.Contains(body, want) {
 					t.Errorf("%s missing %q", path, want)
@@ -54,10 +57,10 @@ func TestFleetInstallScripts(t *testing.T) {
 			}
 			if ps, err := exec.LookPath("powershell"); err == nil && strings.HasSuffix(path, ".ps1") {
 				cmd := exec.Command(ps, "-NoProfile", "-NonInteractive", "-Command",
-					`[Console]::InputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; [scriptblock]::Create([Console]::In.ReadToEnd()) | Out-Null`)
+					`[Console]::InputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; $code = [Console]::In.ReadToEnd(); Invoke-Expression $code; if (-not (Get-Command Install-MoAgent -CommandType Function -ErrorAction SilentlyContinue)) { throw 'Install-MoAgent not defined' }`)
 				cmd.Stdin = strings.NewReader(body)
 				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Errorf("PowerShell syntax: %v: %s", err, out)
+					t.Errorf("PowerShell iex: %v: %s", err, out)
 				}
 			}
 		}
