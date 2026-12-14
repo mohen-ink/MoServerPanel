@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-14
+
+### Added
+- **Linux 入侵防护（Fail2Ban）全面升级，对齐 Windows 版 UI/UX 体验**：
+  - **后端能力补齐**：解析 `fail2ban-client status <jail>` 统计指标与 `get <jail> banip --with-time` 封禁/到期时间（兼容旧版降级）；新增手动封禁（`POST /api/system/fail2ban/ban`）、全部解封（`POST /api/system/fail2ban/unban-all`，同步清理面板内存限流）、白名单增删联动解封（`POST/DELETE /api/system/fail2ban/whitelist`，双 jail 失败自动回滚）与近 24 小时攻击日志/趋势/排行接口（`GET /api/system/fail2ban/events`，合并 systemd journal 与 `/var/log/fail2ban.log` 并去重）。
+  - **前端界面统一**：重构 Linux 入侵防护页面为与 Windows 版一致的 4 张 KPI 概览卡 + 4 个 Tab 分区（封禁与黑名单、攻击日志与统计、白名单管理、防护策略），支持搜索与来源筛选、尝试用户名关联展示、24 小时认证失败趋势图、Top 8 攻击 IP / 爆破用户名排行、一键加白、手动封禁、全部解封与本地应急解封命令提示。
+
 ### Fixed
 - 修复 `/fleet/install.ps1` 因 UTF-8 BOM 导致 Windows PowerShell 5.1 执行 `irm ... | iex` 报 `function` 无法识别的问题。
 
