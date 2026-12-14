@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -41,6 +41,12 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	if shell == "" {
 		shell = s.store.GetConfig().SSH.DefaultShell
 	}
+	serveTerminal(w, r, func(cols, rows int) (pty.Terminal, error) {
+		return pty.Start(shell, cols, rows, pty.ResolveWorkDir(s.store.GetConfig().SSH.WorkDir))
+	})
+}
+
+func serveTerminal(w http.ResponseWriter, r *http.Request, start func(int, int) (pty.Terminal, error)) {
 	cols, _ := strconv.Atoi(r.URL.Query().Get("cols"))
 	rows, _ := strconv.Atoi(r.URL.Query().Get("rows"))
 	if cols <= 0 {
@@ -56,27 +62,29 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 
-	workDir := pty.ResolveWorkDir(s.store.GetConfig().SSH.WorkDir)
-	term, err := pty.Start(shell, cols, rows, workDir)
+	term, err := start(cols, rows)
 	if err != nil {
 		_ = ws.WriteMessage(websocket.TextMessage, []byte("Failed to start terminal: "+err.Error()+"\r\n"))
 		return
 	}
 	defer term.Close()
 
-	var writeMu sync.Mutex
-	done := make(chan struct{})
+	const timeout = 60 * time.Second
+	renew := func(string) error { return ws.SetReadDeadline(time.Now().Add(timeout)) }
+	_ = renew("")
+	ws.SetPongHandler(renew)
+	done := make(chan struct{}, 2)
+	finished := func() { done <- struct{}{} }
 
 	// PTY -> WebSocket
 	go func() {
-		defer close(done)
+		defer finished()
 		buf := make([]byte, 4096)
 		for {
 			n, err := term.Read(buf)
 			if n > 0 {
-				writeMu.Lock()
+				_ = ws.SetWriteDeadline(time.Now().Add(timeout))
 				wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n])
-				writeMu.Unlock()
 				if wErr != nil {
 					return
 				}
@@ -89,10 +97,10 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 
 	// WebSocket -> PTY
 	go func() {
+		defer finished()
 		for {
 			msgType, data, err := ws.ReadMessage()
 			if err != nil {
-				_ = term.Close()
 				return
 			}
 			if msgType == websocket.TextMessage {
@@ -103,15 +111,32 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 						_ = term.Resize(ctrl.Cols, ctrl.Rows)
 					case "input":
 						if ctrl.Data != "" {
-							_, _ = term.Write([]byte(ctrl.Data))
+							if _, err := term.Write([]byte(ctrl.Data)); err != nil {
+								return
+							}
 						}
 					}
 					continue
 				}
 			}
-			_, _ = term.Write(data)
+			if _, err := term.Write(data); err != nil {
+				return
+			}
 		}
 	}()
 
-	<-done
+	ticker := time.NewTicker(timeout / 3)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
+				return
+			}
+		}
+	}
 }

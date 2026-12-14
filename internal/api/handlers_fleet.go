@@ -41,6 +41,15 @@ func (s *Server) registerFleetRoutes() {
 	admin("/api/nodes/{id}/proxy/{rest...}", s.fleetProxy)
 }
 
+func isFleetTerminalWS(path string) bool {
+	if path == "/api/terminal/ws" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/api/docker/containers/")
+	id, suffix, _ := strings.Cut(rest, "/")
+	return ok && id != "" && suffix == "exec/ws"
+}
+
 func (s *Server) fleetProxy(w http.ResponseWriter, r *http.Request) {
 	targetPath := "/api/" + r.PathValue("rest")
 	if !fleetAllowed(targetPath) {
@@ -54,7 +63,7 @@ func (s *Server) fleetProxy(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if targetPath == "/api/terminal/ws" {
+	if isFleetTerminalWS(targetPath) {
 		ctx, cancel := context.WithCancel(r.Context())
 		r = r.WithContext(ctx)
 		s.terminalMu.Lock()

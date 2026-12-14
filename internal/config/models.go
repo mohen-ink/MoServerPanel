@@ -132,6 +132,10 @@ type ProxySite struct {
 	Domains           []string  `json:"domains"`
 	ListenPort        int       `json:"listenPort"`
 	Upstream          string    `json:"upstream"`
+	Type              string    `json:"type,omitempty"` // "" 和 "proxy" 为反向代理，"static" 为静态网站
+	RootDir           string    `json:"rootDir,omitempty"`
+	IndexFiles        []string  `json:"indexFiles,omitempty"`
+	SPAFallback       bool      `json:"spaFallback,omitempty"`
 	SSL               bool      `json:"ssl"`
 	CertID            string    `json:"certId"`
 	ForceHTTPS        bool      `json:"forceHttps"`

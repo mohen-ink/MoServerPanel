@@ -30,13 +30,15 @@ func Lock(path string, flags int) (*os.File, error) {
 	return lock, nil
 }
 
-func installLock() (*os.File, error) {
+func InstallLock() (*os.File, error) {
 	lock, err := Lock("/run/mo-server-panel-install.lock", unix.LOCK_NB)
 	if errors.Is(err, unix.EWOULDBLOCK) {
 		return nil, errors.New("已有安装任务正在运行")
 	}
 	return lock, err
 }
+
+func installLock() (*os.File, error) { return InstallLock() }
 
 func aptInstall(ctx context.Context, packages ...string) error {
 	if err := installCommand(ctx, "apt-get", "-q", "update"); err != nil {

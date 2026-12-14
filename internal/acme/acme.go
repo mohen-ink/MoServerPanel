@@ -435,7 +435,11 @@ func (m *Manager) obtainCertResource(domains []string, email, challenge string, 
 
 	switch challenge {
 	case "http01":
-		provider, err := webroot.NewHTTPProvider(m.store.ACMEWebrootDir())
+		dir := m.store.ACMEWebrootDir()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("创建 HTTP-01 验证目录失败: %w", err)
+		}
+		provider, err := webroot.NewHTTPProvider(dir)
 		if err != nil {
 			return nil, fmt.Errorf("初始化 HTTP-01 Webroot 失败: %w", err)
 		}

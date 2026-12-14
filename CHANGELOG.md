@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+### Added
+- **Nginx 静态网站支持**：站点新建/编辑新增「静态网站」模式，支持配置根目录、默认首页文件、SPA 路由回退（`try_files ... =404`）、敏感隐藏文件拦截（保留 `/.well-known/` 例外）及附加自定义指令局部反代，并加入 Linux 目录权限只读诊断与 Fleet 跨版本能力兼容。
+- **Linux 轻量 Docker 与 Compose 管理（支持多机联邦 Fleet）**：
+  - **容器与镜像运维**：基于标准库直连 `/var/run/docker.sock`（零新增第三方依赖），提供按需 5 秒后台 stats 缓存、容器启停/重启/删除、实时尾部日志、单容器创建（默认绑定 `127.0.0.1`）、镜像拉取与悬空清理。
+  - **容器终端（Exec）**：抽取通用 PTY `StartCommand` 与前端 `TerminalView` 组件，支持容器内 `/bin/sh` / `/bin/bash` 交互终端，并纳入 Fleet 登出/节点吊销自动断连。
+  - **Compose 编排管理**：自动发现机器上已有外部编排与 `/opt/moserverpanel/apps/` 托管项目，支持新建、只读查看与显式接管编辑（保存前 CLI 校验与自动备份）、异步 `up` / `pull + up` / `restart` / `down` 与实时日志追踪。
+  - **一键安装与 `daemon.json` 配置**：Debian/Ubuntu（`amd64`/`arm64`）支持官方源/阿里云/清华源与直连/面板代理/自定义代理一键安装 Docker CE + Compose 插件（复用全局安装锁与异步任务日志）；新增「镜像源与代理」分页无损管理 `/etc/docker/daemon.json`（保留未知字段、`dockerd --validate` 校验及重启失败自动回滚）。
+- **通用内存异步任务引擎（`internal/jobs`）**：统一承载镜像拉取、Compose 部署与 Docker 安装等长耗时操作，支持资源互斥、增量日志轮询与任务取消。
+
+### Fixed
+- 修复 Linux 以 root 运行面板时 `acme-webroot` 位于 `0700` 私有数据目录下可能导致 Nginx worker 访问 HTTP-01 验证文件返回 403 的隐患，改为使用 `/run/mo-server-panel-acme`。
+- 修复 Nginx 全量重建配置时单个站点渲染失败可能误删原配置文件的问题。
+
 ## [0.2.5] - 2026-12-14
 
 ### Added

@@ -20,7 +20,7 @@ func fleetAllowed(p string) bool {
 	case "/api/dashboard", "/api/system/capabilities", "/api/terminal/ws", "/api/settings", "/api/settings/proxy":
 		return true
 	}
-	for _, base := range []string{"/api/system/fail2ban", "/api/firewall", "/api/security", "/api/nginx", "/api/certs", "/api/dns-accounts", "/api/rdp", "/api/ssh", "/api/update"} {
+	for _, base := range []string{"/api/system/fail2ban", "/api/firewall", "/api/security", "/api/nginx", "/api/certs", "/api/dns-accounts", "/api/rdp", "/api/ssh", "/api/update", "/api/docker", "/api/jobs"} {
 		if p == base || strings.HasPrefix(p, base+"/") {
 			return true
 		}

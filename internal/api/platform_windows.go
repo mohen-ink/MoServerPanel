@@ -39,7 +39,7 @@ func (s *Server) securitySummary() any {
 func defaultListenAddr() string { return "0.0.0.0" }
 
 func platformFeatures() features {
-	return features{Firewall: true, IntrusionProtection: true, RDP: true, EmbeddedSSH: true, WebTerminal: true, Nginx: true, Certificates: true, SecurityAudit: true}
+	return features{Docker: false, Firewall: true, IntrusionProtection: true, RDP: true, EmbeddedSSH: true, WebTerminal: true, Nginx: true, NginxStatic: true, Certificates: true, SecurityAudit: true}
 }
 
 func platformCapabilityDetails() (string, bool, string) {

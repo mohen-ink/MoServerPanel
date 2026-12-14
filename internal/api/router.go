@@ -17,6 +17,7 @@ import (
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 	"github.com/mohen-ink/MoServerPanel/internal/firewall"
 	"github.com/mohen-ink/MoServerPanel/internal/fleet"
+	"github.com/mohen-ink/MoServerPanel/internal/jobs"
 	"github.com/mohen-ink/MoServerPanel/internal/nginx"
 	"github.com/mohen-ink/MoServerPanel/internal/security"
 	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
@@ -25,6 +26,9 @@ import (
 )
 
 type Server struct {
+	baseCtx  context.Context
+	cancel   context.CancelFunc
+	jobs     *jobs.Manager
 	hub      *fleet.Hub
 	version  string
 	store    *config.Store
@@ -54,7 +58,11 @@ func NewServer(
 	secMgr *security.Manager,
 	updaterMgr *updater.Manager,
 ) *Server {
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
+		baseCtx:          ctx,
+		cancel:           cancel,
+		jobs:             jobs.NewManager(ctx),
 		hub:              fleet.NewHub(store),
 		version:          version,
 		store:            store,
@@ -73,6 +81,9 @@ func NewServer(
 	return s
 }
 
+// Shutdown cancels service-owned tasks, including work started via Fleet.
+func (s *Server) Shutdown() { s.cancel() }
+
 func (s *Server) Handler() http.Handler {
 	// ServeMux redirects literal ".." before matching the proxy route.
 	rejectTraversal := s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +100,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.registerFleetRoutes()
+	s.mux.Handle("GET /api/jobs", s.requireAuth(http.HandlerFunc(s.listJobs)))
+	s.mux.Handle("GET /api/jobs/{id}", s.requireAuth(http.HandlerFunc(s.getJob)))
+	s.mux.Handle("POST /api/jobs/{id}/cancel", s.requireAuth(http.HandlerFunc(s.cancelJob)))
 	s.mux.HandleFunc("GET /api/system/capabilities", s.handleCapabilities)
 	// Auth (public)
 	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)

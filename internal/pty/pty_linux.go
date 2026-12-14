@@ -84,16 +84,20 @@ type linuxTerminal struct {
 }
 
 func Start(shell string, cols, rows int, workDir string) (Terminal, error) {
+	if workDir == "" {
+		workDir = DefaultWorkDir()
+	}
+	return StartCommand(interactiveShell(shell, workDir), cols, rows)
+}
+
+func StartCommand(cmd *exec.Cmd, cols, rows int) (Terminal, error) {
 	if cols <= 0 {
 		cols = 120
 	}
 	if rows <= 0 {
 		rows = 32
 	}
-	if workDir == "" {
-		workDir = DefaultWorkDir()
-	}
-	masterFD, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	masterFD, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open PTY: %w", err)
 	}
@@ -107,7 +111,7 @@ func Start(shell string, cols, rows int, workDir string) (Terminal, error) {
 		unix.Close(masterFD)
 		return nil, fmt.Errorf("get PTY number: %w", err)
 	}
-	slaveFD, err := unix.Open(fmt.Sprintf("/dev/pts/%d", ptyNumber), unix.O_RDWR|unix.O_NOCTTY, 0)
+	slaveFD, err := unix.Open(fmt.Sprintf("/dev/pts/%d", ptyNumber), unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		unix.Close(masterFD)
 		return nil, fmt.Errorf("open PTY slave: %w", err)
@@ -119,13 +123,12 @@ func Start(shell string, cols, rows int, workDir string) (Terminal, error) {
 		return nil, fmt.Errorf("set PTY size: %w", err)
 	}
 	slave := os.NewFile(uintptr(slaveFD), "pty-slave")
-	cmd := interactiveShell(shell, workDir)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {
 		slave.Close()
 		unix.Close(masterFD)
-		return nil, fmt.Errorf("start shell: %w", err)
+		return nil, fmt.Errorf("start command: %w", err)
 	}
 	_ = slave.Close()
 	term := &linuxTerminal{master: os.NewFile(uintptr(masterFD), "pty-master"), cmd: cmd, waitDone: make(chan struct{})}
@@ -143,7 +146,17 @@ func (t *linuxTerminal) Resize(cols, rows int) error {
 	if cols <= 0 || rows <= 0 {
 		return nil
 	}
-	return unix.IoctlSetWinsize(int(t.master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: uint16(rows)})
+	raw, err := t.master.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var resizeErr error
+	if err := raw.Control(func(fd uintptr) {
+		resizeErr = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: uint16(rows)})
+	}); err != nil {
+		return err
+	}
+	return resizeErr
 }
 
 func (t *linuxTerminal) Wait(ctx context.Context) (uint32, error) {
@@ -173,6 +186,7 @@ func (t *linuxTerminal) Close() error {
 			case <-t.waitDone:
 			case <-time.After(2 * time.Second):
 				_ = t.cmd.Process.Kill()
+				<-t.waitDone
 			}
 		}
 	})

@@ -80,6 +80,10 @@ const providerLabel = (provider?: string) =>
   (provider && PROVIDER_LABELS[provider.toLowerCase()]) || provider || '-';
 
 const defaultSiteForm = {
+  type: 'proxy' as 'proxy' | 'static',
+  rootDir: '',
+  indexFilesText: 'index.html index.htm',
+  spaFallback: false,
   name: '',
   enabled: true,
   domainsText: '',
@@ -124,7 +128,8 @@ function splitLastDomainSegment(text: string): { prefix: string; currentToken: s
 }
 
 export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ linux, firewall }) => {
-  const { api } = useNode();
+  const { api, capabilities } = useNode();
+  const supportsStatic = capabilities?.features.nginxStatic !== false;
   const { showToast } = useToast();
   const confirmDialog = useConfirm();
   const [status, setStatus] = useState<NginxStatus | null>(null);
@@ -139,6 +144,7 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState({ ...defaultSiteForm });
+  const isStatic = supportsStatic && form.type === 'static';
   const [saving, setSaving] = useState(false);
   const [userDisabledSsl, setUserDisabledSsl] = useState(false);
 
@@ -339,7 +345,11 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
       enabled: s.enabled,
       domainsText: (s.domains || []).join(', '),
       listenPort: s.listenPort || (s.ssl ? 443 : 80),
-      upstream: s.upstream,
+      type: s.type || 'proxy',
+      rootDir: s.rootDir || '',
+      indexFilesText: s.indexFiles?.join(' ') || defaultSiteForm.indexFilesText,
+      spaFallback: !!s.spaFallback,
+      upstream: s.upstream || defaultSiteForm.upstream,
       ssl: s.ssl,
       certId: s.certId || '',
       forceHttps: s.forceHttps,
@@ -602,12 +612,16 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
         .map((x) => x.trim())
         .filter(Boolean),
       listenPort: Number(form.listenPort),
-      upstream: form.upstream.trim(),
+      type: supportsStatic ? form.type : undefined,
+      upstream: isStatic ? '' : form.upstream.trim(),
+      rootDir: isStatic ? form.rootDir.trim() : undefined,
+      indexFiles: isStatic ? form.indexFilesText.split(/\s+/).filter(Boolean) : undefined,
+      spaFallback: isStatic ? form.spaFallback : undefined,
       ssl: form.ssl,
       certId: form.ssl ? form.certId : '',
       forceHttps: form.ssl ? form.forceHttps : false,
-      webSocket: form.webSocket,
-      realIpHeaders: form.realIpHeaders,
+      webSocket: !isStatic && form.webSocket,
+      realIpHeaders: !isStatic && form.realIpHeaders,
       clientMaxBodySize: form.clientMaxBodySize.trim() || '50m',
       customConfig: form.customConfig,
       autoAllowFirewall: shouldAutoAllow,
@@ -618,8 +632,8 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
         : await api.createNginxSite(payload);
 
       const baseMsg = editingId
-        ? '反代站点已更新并完成 Nginx 校验'
-        : '反代站点已创建并完成 Nginx 校验';
+        ? '站点已更新并完成 Nginx 校验'
+        : '站点已创建并完成 Nginx 校验';
 
       if (res.firewall?.allowedPorts && res.firewall.allowedPorts.length > 0) {
         showToast(
@@ -645,8 +659,8 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
 
   const handleDeleteSite = async (s: ProxySite) => {
     const ok = await confirmDialog({
-      title: '删除反代站点',
-      description: `确认删除反代站点「${s.name}」？此操作不可撤销。`,
+      title: '删除站点',
+      description: `确认删除站点「${s.name}」？此操作不可撤销。`,
       confirmText: '删除',
       danger: true,
     });
@@ -718,11 +732,11 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
   return (
     <div>
       <PageHeader
-        title="Nginx 反向代理"
+        title="Nginx 网站"
         description={status?.version || undefined}
         actions={
           <Button variant="primary" icon={Plus} onClick={openCreate}>
-            新建反代站点
+            新建站点
           </Button>
         }
       />
@@ -820,10 +834,10 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
           {sites.length === 0 ? (
             <EmptyState
               icon={Globe}
-              title="暂无反向代理站点"
+              title="暂无站点"
               action={
                 <Button variant="primary" icon={Plus} onClick={openCreate}>
-                  新建反代站点
+                  新建站点
                 </Button>
               }
             />
@@ -833,7 +847,7 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
                 <tr>
                   <Th>站点名称</Th>
                   <Th>域名 / 监听端口</Th>
-                  <Th>目标上游 (Upstream)</Th>
+                  <Th>{supportsStatic ? '上游地址 / 根目录' : '上游地址'}</Th>
                   <Th>特性</Th>
                   <Th>状态</Th>
                   <Th align="right">操作</Th>
@@ -841,6 +855,8 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
               </THead>
               <TBody>
                 {sites.map((s) => {
+                  const staticSite = s.type === 'static';
+                  const target = staticSite ? s.rootDir : s.upstream;
                   const fwPorts =
                     s.firewallPorts && s.firewallPorts.length > 0
                       ? s.firewallPorts
@@ -851,7 +867,12 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
                   const fwAllowed = s.firewallAllowed ?? fwMissing.length === 0;
                   return (
                     <Tr key={s.id}>
-                      <Td className="font-medium text-fg">{s.name}</Td>
+                      <Td>
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium">{s.name}</span>
+                          <Badge tone={staticSite ? 'brand' : 'neutral'}>{staticSite ? '静态' : '反代'}</Badge>
+                        </div>
+                      </Td>
                       <Td>
                         <div className="font-mono text-[12.5px] text-fg">
                           {s.domains && s.domains.length > 0 ? s.domains.join(', ') : '* (任意域名)'}
@@ -872,7 +893,11 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
                           )}
                         </div>
                       </Td>
-                      <Td className="font-mono text-[12.5px] text-fg">{s.upstream}</Td>
+                      <Td>
+                        <div className="max-w-xs break-all font-mono text-[12.5px]" title={target}>
+                          {target}
+                        </div>
+                      </Td>
                       <Td>
                         <div className="flex flex-wrap gap-1">
                           {s.ssl && (
@@ -880,7 +905,8 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
                               HTTPS
                             </Badge>
                           )}
-                          {s.webSocket && <Badge tone="brand">WS</Badge>}
+                          {staticSite && s.spaFallback && <Badge tone="brand">SPA</Badge>}
+                          {!staticSite && s.webSocket && <Badge tone="brand">WS</Badge>}
                           {s.ssl && s.forceHttps && (
                             <Badge tone="neutral">
                               {s.listenPort === 443 ? '301→HTTPS' : '同端口 301→HTTPS'}
@@ -945,13 +971,34 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
       <Modal
         open={modalOpen}
         wide
-        title={editingId ? '编辑反代站点' : '新建反代站点'}
+        title={editingId ? '编辑站点' : '新建站点'}
         onClose={() => {
           setDomainDropdownOpen(false);
           setModalOpen(false);
         }}
       >
         <form onSubmit={handleSaveSite} className="space-y-4">
+          {supportsStatic && (
+            <div className="flex items-center gap-3" role="group" aria-label="站点类型">
+              <span className="text-[13px] font-medium text-fg">站点类型</span>
+              <div className="inline-flex rounded-lg border border-line bg-surface-2 p-1">
+                {(['proxy', 'static'] as const).map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    aria-pressed={form.type === type}
+                    onClick={() => setForm({ ...form, type })}
+                    className={cn(
+                      'rounded-md px-4 py-1.5 text-[13px] font-medium transition-colors cursor-pointer',
+                      form.type === type ? 'bg-surface text-brand shadow-sm' : 'text-fg-2 hover:text-fg'
+                    )}
+                  >
+                    {type === 'proxy' ? '反向代理' : '静态网站'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Field label="站点名称" required>
               <Input
@@ -1151,15 +1198,45 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
               </div>
             </Field>
 
-            <Field label="反向代理目标地址 (Upstream)" required className="md:col-span-2">
-              <Input
-                mono
-                required
-                value={form.upstream}
-                onChange={(e) => setForm({ ...form, upstream: e.target.value })}
-                placeholder="http://127.0.0.1:3000"
-              />
-            </Field>
+            {isStatic ? (
+              <>
+                <Field label="网站根目录" required hint="填写目标服务器上的绝对路径">
+                  <Input
+                    mono
+                    required
+                    value={form.rootDir}
+                    onChange={(e) => setForm({ ...form, rootDir: e.target.value })}
+                    placeholder={linux ? '/var/www/example' : 'C:\\www\\example'}
+                  />
+                </Field>
+                <Field label="默认首页文件" hint="多个文件用空格分隔，按顺序查找">
+                  <Input
+                    mono
+                    value={form.indexFilesText}
+                    onChange={(e) => setForm({ ...form, indexFilesText: e.target.value })}
+                    placeholder={defaultSiteForm.indexFilesText}
+                  />
+                </Field>
+                <div className="md:col-span-2">
+                  <Switch
+                    checked={form.spaFallback}
+                    onChange={(v) => setForm({ ...form, spaFallback: v })}
+                    label="SPA 路由回退（History 模式）"
+                    description="找不到文件或目录时返回第一个首页文件。"
+                  />
+                </div>
+              </>
+            ) : (
+              <Field label="反向代理目标地址 (Upstream)" required className="md:col-span-2">
+                <Input
+                  mono
+                  required
+                  value={form.upstream}
+                  onChange={(e) => setForm({ ...form, upstream: e.target.value })}
+                  placeholder="http://127.0.0.1:3000"
+                />
+              </Field>
+            )}
           </div>
 
           {/* HTTPS / SSL Certificate Linkage Section */}
@@ -1378,21 +1455,25 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
             )}
           </div>}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-lg border border-line p-3">
-              <Switch
-                checked={form.webSocket}
-                onChange={(v) => setForm({ ...form, webSocket: v })}
-                label="支持 WebSocket 升级"
-              />
-            </div>
-            <div className="rounded-lg border border-line p-3">
-              <Switch
-                checked={form.realIpHeaders}
-                onChange={(v) => setForm({ ...form, realIpHeaders: v })}
-                label="透传 Host / 真实 IP 请求头"
-              />
-            </div>
+          <div className={cn('grid gap-3', !isStatic && 'sm:grid-cols-3')}>
+            {!isStatic && (
+              <>
+                <div className="rounded-lg border border-line p-3">
+                  <Switch
+                    checked={form.webSocket}
+                    onChange={(v) => setForm({ ...form, webSocket: v })}
+                    label="支持 WebSocket 升级"
+                  />
+                </div>
+                <div className="rounded-lg border border-line p-3">
+                  <Switch
+                    checked={form.realIpHeaders}
+                    onChange={(v) => setForm({ ...form, realIpHeaders: v })}
+                    label="透传 Host / 真实 IP 请求头"
+                  />
+                </div>
+              </>
+            )}
             <div className="rounded-lg border border-line p-3">
               <Switch
                 checked={form.enabled}
@@ -1413,7 +1494,10 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
             </Field>
           </div>
 
-          <Field label="高级：附加 Nginx server 块指令（可选）">
+          <Field
+            label="高级：附加 Nginx server 块指令（可选）"
+            hint="可添加 /api/ 局部反代或自定义响应头。"
+          >
             <Textarea
               mono
               rows={3}
@@ -1439,7 +1523,7 @@ export const NginxPage: React.FC<{ linux: boolean; firewall: boolean }> = ({ lin
         open={quickAcmeOpen}
         wide
         title="申请 Let's Encrypt 免费证书 (ACME)"
-        description="申请成功后将自动返回并绑定到当前反代站点。"
+        description="申请成功后将自动返回并绑定到当前站点。"
         onClose={closeQuickAcmeModal}
       >
         <form onSubmit={handleQuickIssueACME} className="space-y-4">

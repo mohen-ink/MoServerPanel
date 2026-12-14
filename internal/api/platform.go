@@ -8,6 +8,7 @@ import (
 )
 
 type features struct {
+	Docker              bool `json:"docker"`
 	SelfUpdate          bool `json:"selfUpdate"`
 	Firewall            bool `json:"firewall"`
 	IntrusionProtection bool `json:"intrusionProtection"`
@@ -16,6 +17,7 @@ type features struct {
 	EmbeddedSSH         bool `json:"embeddedSsh"`
 	WebTerminal         bool `json:"webTerminal"`
 	Nginx               bool `json:"nginx"`
+	NginxStatic         bool `json:"nginxStatic"`
 	Certificates        bool `json:"certificates"`
 	SecurityAudit       bool `json:"securityAudit"`
 }

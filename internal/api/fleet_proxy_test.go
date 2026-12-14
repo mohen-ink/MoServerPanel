@@ -88,8 +88,12 @@ func TestFleetProxy(t *testing.T) {
 				}
 			}
 			switch r.URL.Path {
-			case "/api/terminal/ws":
-				if r.Header.Get("Origin") != ts.URL || r.URL.Query().Get("shell") != "bash" {
+			case "/api/terminal/ws", "/api/docker/containers/web/exec/ws":
+				shell := "bash"
+				if strings.HasPrefix(r.URL.Path, "/api/docker/") {
+					shell = "/bin/sh"
+				}
+				if r.Header.Get("Origin") != ts.URL || r.URL.Query().Get("shell") != shell {
 					t.Error("lost origin or terminal query")
 				}
 				ws, err := termUpgrader.Upgrade(w, r, http.Header{"Set-Cookie": {"agent=ws"}})
@@ -145,27 +149,33 @@ func TestFleetProxy(t *testing.T) {
 
 	for _, action := range []string{"logout", "revoke"} {
 		headers := http.Header{"Cookie": {cookie.String()}, "Origin": {ts.URL}}
-		url := "ws" + strings.TrimPrefix(ts.URL, "http") + prefix + "terminal/ws?shell=bash"
-		ws, resp, err := websocket.DefaultDialer.Dial(url, headers)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ws.Close()
-		if resp.StatusCode != 101 || resp.Header.Get("Set-Cookie") != "" {
-			t.Fatal("invalid upgrade response")
+		var sockets []*websocket.Conn
+		for _, path := range []string{"terminal/ws?shell=bash", "docker/containers/web/exec/ws?shell=%2Fbin%2Fsh"} {
+			url := "ws" + strings.TrimPrefix(ts.URL, "http") + prefix + path
+			ws, resp, err := websocket.DefaultDialer.Dial(url, headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.Close()
+			if resp.StatusCode != 101 || resp.Header.Get("Set-Cookie") != "" {
+				t.Fatal("invalid upgrade response")
+			}
+			sockets = append(sockets, ws)
 		}
 		// Public logout without a valid session must not interrupt an admin's terminal.
 		adminCookie := cookie
 		cookie = nil
 		request("POST", "/api/auth/logout", "", 200)
 		cookie = adminCookie
-		_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-		for _, kind := range []int{websocket.TextMessage, websocket.BinaryMessage} {
-			if err := ws.WriteMessage(kind, []byte("hello")); err != nil {
-				t.Fatal(err)
-			}
-			if k, data, err := ws.ReadMessage(); err != nil || k != kind || string(data) != "hello" {
-				t.Fatalf("bad echo: %d %q %v", k, data, err)
+		for _, ws := range sockets {
+			_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+			for _, kind := range []int{websocket.TextMessage, websocket.BinaryMessage} {
+				if err := ws.WriteMessage(kind, []byte("hello")); err != nil {
+					t.Fatal(err)
+				}
+				if k, data, err := ws.ReadMessage(); err != nil || k != kind || string(data) != "hello" {
+					t.Fatalf("bad echo: %d %q %v", k, data, err)
+				}
 			}
 		}
 		if action == "logout" {
@@ -174,10 +184,12 @@ func TestFleetProxy(t *testing.T) {
 		} else {
 			request("POST", "/api/fleet/nodes/"+node.NodeID+"/revoke", "", 200)
 		}
-		_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-		_, _, err = ws.ReadMessage()
-		if e, ok := err.(net.Error); err == nil || (ok && e.Timeout()) {
-			t.Fatalf("socket still open after %s: %v", action, err)
+		for _, ws := range sockets {
+			_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_, _, err = ws.ReadMessage()
+			if e, ok := err.(net.Error); err == nil || (ok && e.Timeout()) {
+				t.Fatalf("socket still open after %s: %v", action, err)
+			}
 		}
 		if action == "logout" {
 			request("GET", prefix+"dashboard", "", 401)

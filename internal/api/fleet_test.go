@@ -182,6 +182,9 @@ func TestFleetLoopbackAndRuntimeConfig(t *testing.T) {
 			if err := json.Unmarshal(data, &caps); err != nil || caps.Version == "" || caps.PanelVersion != "edge-version" {
 				t.Fatal("capability versions missing")
 			}
+			if !caps.Features.NginxStatic {
+				t.Fatal("agent did not advertise static Nginx sites")
+			}
 		}
 		if strings.Contains(string(data), result.NodeSecret) || strings.Contains(string(data), agent.store.GetConfig().Auth.JWTSecret) {
 			t.Fatal("settings leaked credentials")

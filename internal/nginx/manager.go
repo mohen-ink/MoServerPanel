@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/shirou/gopsutil/v4/process"
 
@@ -38,6 +40,10 @@ type SiteInput struct {
 	Domains           []string `json:"domains"`
 	ListenPort        int      `json:"listenPort"`
 	Upstream          string   `json:"upstream"`
+	Type              string   `json:"type,omitempty"`
+	RootDir           string   `json:"rootDir,omitempty"`
+	IndexFiles        []string `json:"indexFiles,omitempty"`
+	SPAFallback       bool     `json:"spaFallback,omitempty"`
 	SSL               bool     `json:"ssl"`
 	CertID            string   `json:"certId"`
 	ForceHTTPS        bool     `json:"forceHttps"`
@@ -86,6 +92,32 @@ func (m *Manager) SetFirewallManager(fw FirewallPortManager) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.fwMgr = fw
+}
+
+func effectiveSiteType(t string) string {
+	if t == "" {
+		return "proxy"
+	}
+	return t
+}
+
+func (in SiteInput) applyTo(site *config.ProxySite) {
+	site.Type = in.Type
+	site.RootDir = in.RootDir
+	site.IndexFiles = in.IndexFiles
+	site.SPAFallback = in.SPAFallback
+	site.Name = in.Name
+	site.Enabled = in.Enabled
+	site.Domains = in.Domains
+	site.ListenPort = in.ListenPort
+	site.Upstream = in.Upstream
+	site.SSL = in.SSL
+	site.CertID = in.CertID
+	site.ForceHTTPS = in.ForceHTTPS
+	site.WebSocket = in.WebSocket
+	site.RealIPHeaders = in.RealIPHeaders
+	site.ClientMaxBodySize = in.ClientMaxBodySize
+	site.CustomConfig = in.CustomConfig
 }
 
 func effectiveListenPort(site config.ProxySite) int {
@@ -180,20 +212,13 @@ func (m *Manager) syncAllSitesLocked() error {
 		if !site.Enabled {
 			continue
 		}
-		var certPtr *config.Certificate
-		if site.SSL {
-			c, ok := m.store.GetCert(site.CertID)
-			if !ok {
-				continue
-			}
-			certPtr = &c
-		}
-		rendered, err := RenderSiteConfig(site, certPtr, m.store.ACMEWebrootDir())
-		if err != nil {
-			continue
-		}
 		fname := site.ID + ".conf"
 		validFiles[fname] = true
+		rendered, err := m.renderSite(site)
+		if err != nil {
+			log.Printf("站点 %s 渲染失败，保留原配置: %v", site.ID, err)
+			continue
+		}
 		if err := writeManagedConfig(filepath.Join(confDir, fname), []byte(rendered), 0o644); err != nil {
 			return err
 		}
@@ -470,7 +495,45 @@ func (m *Manager) Restart() error {
 	return m.startLocked()
 }
 
+func defaultIndexFiles(files []string) []string {
+	if len(files) == 0 {
+		return []string{"index.html", "index.htm"}
+	}
+	return files
+}
+
+// 保存和从存储重建配置时共用语法检查，只有保存时才检查实际目录权限。
+func validateSiteDirectives(name, siteType, root string, indexes []string) error {
+	if strings.ContainsAny(name, "\r\n") {
+		return errors.New("站点名称不能包含换行符")
+	}
+	if siteType == "proxy" {
+		return nil
+	}
+	if siteType != "static" {
+		return fmt.Errorf("不支持的站点类型: %q", siteType)
+	}
+	if !filepath.IsAbs(root) {
+		return errors.New("网站根目录必须为绝对路径")
+	}
+	if strings.IndexFunc(root, unicode.IsControl) >= 0 || strings.ContainsAny(root, "\"';{}$") ||
+		(filepath.Separator == '/' && strings.Contains(root, `\`)) {
+		return errors.New("网站根目录包含非法字符")
+	}
+	for _, name := range indexes {
+		if name == "" || name == "." || strings.Contains(name, "..") || strings.ContainsAny(name, "/\\;{}'\"$#") ||
+			strings.IndexFunc(name, unicode.IsControl) >= 0 || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("默认首页文件名无效: %q", name)
+		}
+	}
+	return nil
+}
+
 func (m *Manager) validateSiteInput(in SiteInput) (SiteInput, error) {
+	in.Type = effectiveSiteType(in.Type)
+	if err := validateSiteDirectives(in.Name, in.Type, in.RootDir, in.IndexFiles); err != nil {
+		return in, err
+	}
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
 		return in, errors.New("站点名称不能为空")
@@ -499,16 +562,26 @@ func (m *Manager) validateSiteInput(in SiteInput) (SiteInput, error) {
 		return in, errors.New("监听端口必须在 1-65535 之间")
 	}
 
-	in.Upstream = strings.TrimSpace(in.Upstream)
-	if in.Upstream == "" {
-		return in, errors.New("反代目标地址 (Upstream) 不能为空")
-	}
-	u, err := url.Parse(in.Upstream)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return in, errors.New("反代目标地址格式无效，例如 http://127.0.0.1:3000")
-	}
-	if strings.ContainsAny(in.Upstream, ";{}\r\n ") {
-		return in, errors.New("反代目标地址包含非法字符")
+	if in.Type == "proxy" {
+		in.RootDir, in.IndexFiles, in.SPAFallback = "", nil, false
+		in.Upstream = strings.TrimSpace(in.Upstream)
+		if in.Upstream == "" {
+			return in, errors.New("反代目标地址 (Upstream) 不能为空")
+		}
+		u, err := url.Parse(in.Upstream)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return in, errors.New("反代目标地址格式无效，例如 http://127.0.0.1:3000")
+		}
+		if strings.ContainsAny(in.Upstream, ";{}\r\n ") {
+			return in, errors.New("反代目标地址包含非法字符")
+		}
+	} else {
+		in.Upstream = ""
+		in.RootDir = filepath.Clean(in.RootDir)
+		in.IndexFiles = defaultIndexFiles(in.IndexFiles)
+		if err := checkStaticRootReadable(in.RootDir); err != nil {
+			return in, err
+		}
 	}
 
 	if in.SSL {
@@ -659,23 +732,8 @@ func (m *Manager) CreateSite(raw SiteInput) (config.ProxySite, error) {
 	}
 
 	now := time.Now()
-	site := config.ProxySite{
-		ID:                config.GenerateID(),
-		Name:              in.Name,
-		Enabled:           in.Enabled,
-		Domains:           in.Domains,
-		ListenPort:        in.ListenPort,
-		Upstream:          in.Upstream,
-		SSL:               in.SSL,
-		CertID:            in.CertID,
-		ForceHTTPS:        in.ForceHTTPS,
-		WebSocket:         in.WebSocket,
-		RealIPHeaders:     in.RealIPHeaders,
-		ClientMaxBodySize: in.ClientMaxBodySize,
-		CustomConfig:      in.CustomConfig,
-		CreatedAt:         now,
-		UpdatedAt:         now,
-	}
+	site := config.ProxySite{ID: config.GenerateID(), CreatedAt: now, UpdatedAt: now}
+	in.applyTo(&site)
 
 	if err := m.applySingleSiteWithRollbackLocked(site); err != nil {
 		return config.ProxySite{}, err
@@ -701,24 +759,20 @@ func (m *Manager) UpdateSite(id string, raw SiteInput) (config.ProxySite, error)
 	if !ok {
 		return config.ProxySite{}, errors.New("站点不存在")
 	}
+	if raw.Type == "" {
+		raw.Type = existing.Type
+		// 旧客户端不认识静态字段，编辑通用设置时保留原配置。
+		if existing.Type == "static" && raw.RootDir == "" && raw.IndexFiles == nil && !raw.SPAFallback {
+			raw.RootDir, raw.IndexFiles, raw.SPAFallback = existing.RootDir, existing.IndexFiles, existing.SPAFallback
+		}
+	}
 	in, err := m.validateSiteInput(raw)
 	if err != nil {
 		return config.ProxySite{}, err
 	}
 
 	updated := existing
-	updated.Name = in.Name
-	updated.Enabled = in.Enabled
-	updated.Domains = in.Domains
-	updated.ListenPort = in.ListenPort
-	updated.Upstream = in.Upstream
-	updated.SSL = in.SSL
-	updated.CertID = in.CertID
-	updated.ForceHTTPS = in.ForceHTTPS
-	updated.WebSocket = in.WebSocket
-	updated.RealIPHeaders = in.RealIPHeaders
-	updated.ClientMaxBodySize = in.ClientMaxBodySize
-	updated.CustomConfig = in.CustomConfig
+	in.applyTo(&updated)
 	updated.UpdatedAt = time.Now()
 
 	if err := m.applySingleSiteWithRollbackLocked(updated); err != nil {
@@ -779,15 +833,17 @@ func (m *Manager) PreviewSiteConfig(id string) (string, error) {
 	if !ok {
 		return "", errors.New("站点不存在")
 	}
-	var certPtr *config.Certificate
+	return m.renderSite(site)
+}
+
+func (m *Manager) renderSite(site config.ProxySite) (string, error) {
+	var cert *config.Certificate
 	if site.SSL {
-		c, ok := m.store.GetCert(site.CertID)
-		if !ok {
-			return "", errors.New("关联证书不存在")
+		if c, ok := m.store.GetCert(site.CertID); ok {
+			cert = &c
 		}
-		certPtr = &c
 	}
-	return RenderSiteConfig(site, certPtr, m.store.ACMEWebrootDir())
+	return RenderSiteConfig(site, cert, m.store.ACMEWebrootDir())
 }
 
 // applySingleSiteWithRollbackLocked writes or removes conf.d/<id>.conf, runs nginx -t,
@@ -797,15 +853,7 @@ func (m *Manager) applySingleSiteWithRollbackLocked(site config.ProxySite) error
 	oldBytes, existed := readOptionalFile(confPath)
 
 	if site.Enabled {
-		var certPtr *config.Certificate
-		if site.SSL {
-			c, ok := m.store.GetCert(site.CertID)
-			if !ok {
-				return errors.New("所选 SSL 证书不存在")
-			}
-			certPtr = &c
-		}
-		rendered, err := RenderSiteConfig(site, certPtr, m.store.ACMEWebrootDir())
+		rendered, err := m.renderSite(site)
 		if err != nil {
 			return err
 		}
@@ -874,7 +922,8 @@ func (m *Manager) WithACMEHTTP01Server(domains []string, fn func() error) error 
 	var startErr error
 	if !wasRunning {
 		startErr = m.startLocked()
-	} else if needsTemp {
+	} else {
+		// 已有 80 端口站点也要加载重建后的 HTTP-01 验证目录。
 		startErr = m.reloadLocked()
 	}
 	m.mu.Unlock()

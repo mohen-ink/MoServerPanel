@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 )
 
@@ -34,7 +35,6 @@ func NewStore(dataDir string) (*Store, error) {
 		absDir,
 		filepath.Join(absDir, "store"),
 		filepath.Join(absDir, "certs"),
-		filepath.Join(absDir, "acme-webroot", ".well-known", "acme-challenge"),
 		filepath.Join(absDir, "acme-accounts"),
 	}
 	for _, d := range subDirs {
@@ -74,6 +74,10 @@ func (s *Store) CertsDir() string {
 }
 
 func (s *Store) ACMEWebrootDir() string {
+	// root 启动的 Nginx 会降权，worker 无法遍历面板的私有数据目录。
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		return "/run/mo-server-panel-acme"
+	}
 	return filepath.Join(s.dataDir, "acme-webroot")
 }
 

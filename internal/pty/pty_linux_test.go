@@ -4,9 +4,11 @@ package pty
 
 import (
 	"os"
+	"os/exec"
 	"os/user"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestInteractiveShell(t *testing.T) {
@@ -61,5 +63,30 @@ func TestInteractiveShellEnvironment(t *testing.T) {
 func TestResolveWorkDirIgnoresRelativePath(t *testing.T) {
 	if got, want := ResolveWorkDir("."), DefaultWorkDir(); got != want {
 		t.Fatalf("ResolveWorkDir(.) = %q, want %q", got, want)
+	}
+}
+
+func TestStartCommandClose(t *testing.T) {
+	cmd := exec.Command("/bin/cat")
+	term, err := StartCommand(cmd, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	if err := term.Resize(120, 32); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = term.Read(make([]byte, 1)) }()
+	if err := term.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if cmd.ProcessState == nil {
+		t.Fatal("child not reaped")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("blocked PTY reader")
 	}
 }

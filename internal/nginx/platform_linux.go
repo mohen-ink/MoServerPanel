@@ -8,15 +8,72 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
 
-func hasEmbeddedNginx() bool                               { return false }
+func hasEmbeddedNginx() bool { return false }
+
+func checkStaticRootReadable(rootDir string) error {
+	info, err := os.Stat(rootDir)
+	if err != nil {
+		return fmt.Errorf("网站根目录不存在或无法访问: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("网站根目录不是目录: %s", rootDir)
+	}
+	if os.Geteuid() != 0 {
+		// 非特权 Nginx 不切换 worker 账号。
+		if err := syscall.Access(rootDir, 5); err != nil { // R_OK | X_OK
+			return fmt.Errorf("网站根目录不可读取或遍历: %s: %w", rootDir, err)
+		}
+		return nil
+	}
+
+	for _, name := range []string{"www-data", "nobody"} {
+		worker, err := user.Lookup(name)
+		if err != nil {
+			continue
+		}
+		groups, err := worker.GroupIds()
+		if err != nil {
+			return nil
+		}
+		for dir := rootDir; ; dir = filepath.Dir(dir) {
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok {
+				return nil
+			}
+			perm := info.Mode().Perm()
+			switch {
+			case strconv.Itoa(int(stat.Uid)) == worker.Uid:
+				perm >>= 6
+			case slices.Contains(groups, strconv.Itoa(int(stat.Gid))):
+				perm >>= 3
+			}
+			if perm&1 == 0 || (dir == rootDir && perm&4 == 0) {
+				return fmt.Errorf("Nginx worker（%s）可能无法访问 %s，请检查父目录的遍历权限和网站根目录的读取、遍历权限", name, dir)
+			}
+			if dir == "/" {
+				return nil
+			}
+			info, err = os.Stat(filepath.Dir(dir))
+			if err != nil {
+				return fmt.Errorf("无法检查网站父目录: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 func resolveNginxDir(store *config.Store, _ string) string { return store.NginxDir() }
 func validateNginxCustomPath(customPath *string) error {
 	if customPath != nil && strings.TrimSpace(*customPath) != "" {

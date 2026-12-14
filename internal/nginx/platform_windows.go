@@ -12,6 +12,8 @@ import (
 
 func hasEmbeddedNginx() bool { return true }
 
+func checkStaticRootReadable(string) error { return nil }
+
 const tempPaths = ""
 
 func managedProcess(pid int32, dir string) bool { return pid > 0 && dir != "" }

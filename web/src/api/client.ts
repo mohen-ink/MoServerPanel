@@ -14,6 +14,7 @@ export interface PlatformCapabilities {
   firewallActive: boolean;
   intrusionBackend?: string;
   features: {
+    docker?: boolean;
     selfUpdate: boolean;
     firewall: boolean;
     intrusionProtection: boolean;
@@ -22,9 +23,155 @@ export interface PlatformCapabilities {
     embeddedSsh: boolean;
     webTerminal: boolean;
     nginx: boolean;
+    nginxStatic?: boolean;
     certificates: boolean;
     securityAudit: boolean;
   };
+}
+
+export interface Job {
+  id: string;
+  kind: string;
+  resource?: string;
+  state: 'running' | 'succeeded' | 'failed' | 'canceled';
+  stage?: string;
+  progress?: number;
+  message?: string;
+  error?: string;
+  createdAt: string;
+  finishedAt?: string;
+  lineCount: number;
+}
+
+export interface JobLogLine {
+  seq: number;
+  time: string;
+  text: string;
+}
+
+export interface DockerStatus {
+  installed: boolean;
+  running: boolean;
+  canStart: boolean;
+  version?: string;
+  composeVersion?: string;
+  containers: number;
+  runningContainers: number;
+  images: number;
+  diagnostic?: string;
+}
+
+export interface DockerPort {
+  hostIp: string;
+  hostPort: number;
+  containerPort: number;
+  protocol: string;
+}
+
+export interface DockerNetwork {
+  id: string;
+  name: string;
+  driver: string;
+  scope: string;
+}
+
+export interface DockerMount {
+  hostPath: string;
+  containerPath: string;
+  readOnly: boolean;
+}
+
+export interface CreateContainerRequest {
+  name?: string;
+  image: string;
+  ports?: DockerPort[];
+  volumes?: DockerMount[];
+  env?: string[];
+  network?: string;
+  restartPolicy?: '' | 'no' | 'always' | 'unless-stopped' | 'on-failure';
+  cmd?: string[];
+}
+
+export interface ComposeProject {
+  name: string;
+  status: string;
+  running: number;
+  total: number;
+  configFiles: string[];
+  workDir: string;
+  managed: boolean;
+  adopted: boolean;
+}
+
+export interface ComposeContent {
+  composeYaml: string;
+  envText: string;
+}
+
+export interface ComposeFiles extends ComposeContent {
+  name: string;
+  managed: boolean;
+  workDir: string;
+  configFile: string;
+}
+
+export type ComposeAction = 'up' | 'pull_up' | 'restart' | 'down';
+type TerminalOptions = { shell: string; cols: number; rows: number };
+
+export interface DockerContainer {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: DockerPort[];
+  cpuPercent?: number;
+  memUsed?: number;
+  memLimit?: number;
+  memPercent?: number;
+}
+
+export interface DockerImage {
+  id: string;
+  repoTags: string[];
+  size: number;
+  created: number;
+  inUse: boolean;
+}
+
+export interface DockerInstallRequest {
+  mirror: 'official' | 'aliyun' | 'tuna';
+  proxyMode: 'direct' | 'panel' | 'custom';
+  proxyUrl?: string;
+  registryMirrors?: string[];
+  configureDaemonProxy?: boolean;
+  noProxy?: string;
+}
+
+export interface DockerDaemonConfig {
+  registryMirrors: string[];
+  httpProxy: string;
+  httpsProxy: string;
+  noProxy: string;
+  configFile: string;
+  exists: boolean;
+  supportsJsonProxy: boolean;
+  customConfigFile: boolean;
+  hasMirrorFlag: boolean;
+  systemdProxyFiles: string[];
+  runningContainers: number;
+  panelProxyUrl?: string;
+  panelProxyAvailable: boolean;
+  rawError?: string;
+}
+
+export interface DockerDaemonUpdate {
+  registryMirrors: string[];
+  proxyMode: 'off' | 'panel' | 'custom';
+  httpProxy?: string;
+  httpsProxy?: string;
+  noProxy?: string;
+  restart: boolean;
 }
 
 export interface Fail2BanPolicy {
@@ -122,6 +269,10 @@ export interface SiteFirewallResult {
 
 export interface ProxySite {
   id: string;
+  type?: 'proxy' | 'static';
+  rootDir?: string;
+  indexFiles?: string[];
+  spaFallback?: boolean;
   name: string;
   enabled: boolean;
   domains: string[];
@@ -614,13 +765,56 @@ export const hubApi = {
 export function createNodeClient(nodeId: string | null) {
   const prefix = nodeId ? '/api/nodes/' + encodeURIComponent(nodeId) + '/proxy' : '/api';
   const nodeRequest = <T>(path: string, init?: RequestInit) => request<T>(prefix + path, init);
+  const wsURL = (path: string, { shell, cols, rows }: TerminalOptions) => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const query = new URLSearchParams({ shell, cols: String(cols), rows: String(rows) });
+    return `${protocol}//${window.location.host}${prefix}${path}?${query}`;
+  };
   return Object.freeze({
-    terminalURL: ({ shell, cols, rows }: { shell: string; cols: number; rows: number }) => {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const query = new URLSearchParams({ shell, cols: String(cols), rows: String(rows) });
-      return `${protocol}//${window.location.host}${prefix}/terminal/ws?${query}`;
-    },
+    terminalURL: (options: TerminalOptions) => wsURL('/terminal/ws', options),
+    dockerExecURL: (id: string, options: TerminalOptions) =>
+      wsURL(`/docker/containers/${encodeURIComponent(id)}/exec/ws`, options),
     capabilities: (signal?: AbortSignal) => nodeRequest<PlatformCapabilities>('/system/capabilities', { signal }),
+    jobs: (active = false, signal?: AbortSignal) => nodeRequest<{ items: Job[] }>(`/jobs?active=${active}`, { signal }),
+    job: (id: string, after = 0, signal?: AbortSignal) =>
+      nodeRequest<{ job: Job; logs: JobLogLine[]; nextSeq: number }>(`/jobs/${encodeURIComponent(id)}?after=${after}`, { signal }),
+    cancelJob: (id: string) => nodeRequest<{ ok: boolean }>(`/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+    dockerStatus: (signal?: AbortSignal) => nodeRequest<DockerStatus>('/docker/status', { signal }),
+    dockerStartService: () => nodeRequest<{ ok: boolean }>('/docker/service/start', { method: 'POST' }),
+    dockerInstall: (payload: DockerInstallRequest) =>
+      nodeRequest<{ job: Job }>('/docker/install', { method: 'POST', body: JSON.stringify(payload) }),
+    dockerDaemonConfig: (signal?: AbortSignal) => nodeRequest<DockerDaemonConfig>('/docker/daemon', { signal }),
+    dockerUpdateDaemonConfig: (payload: DockerDaemonUpdate) =>
+      nodeRequest<DockerDaemonConfig>('/docker/daemon', { method: 'PUT', body: JSON.stringify(payload) }),
+    dockerContainers: (signal?: AbortSignal) => nodeRequest<{ items: DockerContainer[] }>('/docker/containers', { signal }),
+    dockerNetworks: (signal?: AbortSignal) => nodeRequest<{ items: DockerNetwork[] }>('/docker/networks', { signal }),
+    dockerCreate: (payload: CreateContainerRequest) =>
+      nodeRequest<{ id: string }>('/docker/containers', { method: 'POST', body: JSON.stringify(payload) }),
+    dockerCompose: (signal?: AbortSignal) =>
+      nodeRequest<{ items: ComposeProject[]; appsDir: string }>('/docker/compose', { signal }),
+    composeFiles: (name: string, signal?: AbortSignal) =>
+      nodeRequest<ComposeFiles>(`/docker/compose/${encodeURIComponent(name)}/files`, { signal }),
+    composeCreate: (payload: ComposeContent & { name: string; startNow: boolean }) =>
+      nodeRequest<{ project: ComposeProject; job?: Job }>('/docker/compose', { method: 'POST', body: JSON.stringify(payload) }),
+    composeSave: (name: string, payload: ComposeContent & { adopt?: boolean }) =>
+      nodeRequest<{ ok: boolean }>(`/docker/compose/${encodeURIComponent(name)}/files`, { method: 'PUT', body: JSON.stringify(payload) }),
+    composeAction: (name: string, action: ComposeAction) =>
+      nodeRequest<{ job: Job }>(`/docker/compose/${encodeURIComponent(name)}/action`, { method: 'POST', body: JSON.stringify({ action }) }),
+    composeDelete: (name: string) =>
+      nodeRequest<{ ok: boolean }>(`/docker/compose/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+    dockerAction: (id: string, action: 'start' | 'stop' | 'restart') =>
+      nodeRequest<{ ok: boolean }>(`/docker/containers/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),
+    dockerRemoveContainer: (id: string, force = false) =>
+      nodeRequest<{ ok: boolean }>(`/docker/containers/${encodeURIComponent(id)}?force=${force}`, { method: 'DELETE' }),
+    dockerLogs: (id: string, tail = 200, timestamps = false, signal?: AbortSignal) =>
+      nodeRequest<{ logs: string }>(`/docker/containers/${encodeURIComponent(id)}/logs?tail=${tail}&timestamps=${timestamps}`, { signal }),
+    dockerImages: (signal?: AbortSignal) => nodeRequest<{ items: DockerImage[] }>('/docker/images', { signal }),
+    dockerPull: (ref: string) => nodeRequest<{ job: Job }>('/docker/images/pull', {
+      method: 'POST', body: JSON.stringify({ ref }),
+    }),
+    dockerRemoveImage: (id: string, force = false) =>
+      nodeRequest<{ ok: boolean }>(`/docker/images/${encodeURIComponent(id)}?force=${force}`, { method: 'DELETE' }),
+    dockerPrune: () => nodeRequest<{ deleted: number; spaceReclaimed: number }>('/docker/images/prune', { method: 'POST' }),
     fail2banStatus: () => nodeRequest<Fail2BanStatus>('/system/fail2ban'),
     fail2banEvents: (limit = 250) =>
       nodeRequest<{ items: SecurityEvent[]; total: number; stats: SecurityStats }>(`/system/fail2ban/events?limit=${limit}`),

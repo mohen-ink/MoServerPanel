@@ -13,13 +13,16 @@ import (
 	"time"
 
 	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/docker"
 	"github.com/mohen-ink/MoServerPanel/internal/firewall"
 	"github.com/mohen-ink/MoServerPanel/internal/native"
 	"github.com/mohen-ink/MoServerPanel/internal/security"
 	"github.com/mohen-ink/MoServerPanel/internal/sysinfo"
 )
 
-type PlatformServices struct{}
+type PlatformServices struct {
+	dockerMgr *docker.Manager
+}
 
 func (PlatformServices) sshStatus() any    { return nil }
 func (PlatformServices) embeddedPort() int { return 0 }
@@ -27,11 +30,13 @@ func (PlatformServices) embeddedPort() int { return 0 }
 func defaultListenAddr() string { return "127.0.0.1" }
 func platformFeatures() features {
 	return features{
+		Docker:              true,
 		Firewall:            firewall.CanManageSystemFirewall(),
 		IntrusionProtection: true,
 		Fail2Ban:            fail2banInstalled(),
 		WebTerminal:         sysinfo.IsElevated(),
 		Nginx:               true,
+		NginxStatic:         true,
 		Certificates:        true,
 	}
 }
@@ -67,6 +72,8 @@ func fail2banInstalled() bool {
 }
 
 func (s *Server) registerPlatformRoutes(registerFirewall func(string, http.HandlerFunc)) {
+	s.dockerMgr = docker.NewManager(s.baseCtx)
+	s.registerDockerRoutes()
 	registerFirewall("PUT /api/firewall/system-rules/{id}", s.handleSystemRule)
 	registerFirewall("DELETE /api/firewall/system-rules/{id}", s.handleSystemRule)
 	s.mux.Handle("POST /api/nginx/install", s.requireAuth(http.HandlerFunc(s.handleInstallNginx)))

@@ -134,6 +134,131 @@ func TestEmbeddedNginxReverseProxyAndRollback(t *testing.T) {
 	}
 }
 
+func TestStaticSiteValidation(t *testing.T) {
+	m := &Manager{}
+	root := t.TempDir()
+	input := SiteInput{Name: "example", Type: "static", RootDir: root + `\assets\..`, Upstream: "ignored"}
+	got, err := m.validateSiteInput(input)
+	if err != nil || got.RootDir != root || got.Upstream != "" || !reflect.DeepEqual(got.IndexFiles, []string{"index.html", "index.htm"}) {
+		t.Fatalf("static defaults: %+v, %v", got, err)
+	}
+	for _, bad := range []SiteInput{
+		{Name: "example", Type: "unknown", Upstream: "http://localhost"},
+		{Name: "example\n", Upstream: "http://localhost"},
+		{Name: "a\rb", Type: "static", RootDir: root},
+		{Name: "example", Type: "static"},
+		{Name: "example", Type: "static", RootDir: "relative"},
+		{Name: "example", RootDir: root},
+	} {
+		if _, err := m.validateSiteInput(bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	for _, char := range "\r\n\t\x00\x7f;{}'\"$" {
+		bad := input
+		bad.RootDir = root + string(char)
+		if _, err := m.validateSiteInput(bad); err == nil {
+			t.Errorf("accepted root %q", bad.RootDir)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "a..b", "a/b", `a\b`, "x y", "a\t", "x\n", "x\x00", "x;return", "{", "}", "'", `"`, "$uri", "#comment"} {
+		input.IndexFiles = []string{"index.html", bad}
+		if _, err := m.validateSiteInput(input); err == nil {
+			t.Errorf("accepted index %q", bad)
+		}
+	}
+}
+
+func TestEmbeddedNginxStaticSite(t *testing.T) {
+	store, err := config.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(store)
+	root := filepath.Join(t.TempDir(), "public files")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"home.html": "app", "asset.txt": "asset", ".env": "private"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "backend")
+	}))
+	defer backend.Close()
+	input := SiteInput{Name: "app", Enabled: true, Type: "static", RootDir: root, ListenPort: getFreePort(t),
+		IndexFiles: []string{"home.html"}, SPAFallback: true, CustomConfig: "location /api/ { proxy_pass " + backend.URL + "; }"}
+	site, err := m.CreateSite(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := SiteInput{Name: "renamed", ListenPort: site.ListenPort, Enabled: true, Upstream: backend.URL, CustomConfig: input.CustomConfig}
+	updated, err := m.UpdateSite(site.ID, legacy)
+	if err != nil || updated.Type != "static" || updated.RootDir != root || updated.Upstream != "" || !updated.SPAFallback || !reflect.DeepEqual(updated.IndexFiles, input.IndexFiles) {
+		t.Fatalf("legacy update lost static settings: %+v, %v", updated, err)
+	}
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop()
+	client := &http.Client{Timeout: 5 * time.Second}
+	check := func(path string, status int, want string) {
+		t.Helper()
+		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d%s", site.ListenPort, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != status || (want != "" && string(body) != want) {
+			t.Fatalf("%s: %d %q, %v", path, resp.StatusCode, body, err)
+		}
+	}
+	check("/", 200, "app")
+	check("/asset.txt", 200, "asset")
+	check("/profile/edit", 200, "app")
+	check("/.env", 404, "")
+	check("/api/status", 200, "backend")
+	if err := os.Remove(filepath.Join(root, "home.html")); err != nil {
+		t.Fatal(err)
+	}
+	check("/missing", 404, "")
+	legacy.Type = "proxy"
+	updated, err = m.UpdateSite(site.ID, legacy)
+	if err != nil || updated.Type != "proxy" || updated.RootDir != "" || updated.IndexFiles != nil || updated.SPAFallback {
+		t.Fatalf("switch to proxy: %+v, %v", updated, err)
+	}
+}
+
+func TestSyncPreservesLastConfigOnRenderError(t *testing.T) {
+	store, err := config.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(store)
+	if err := os.MkdirAll(m.ConfDir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveProxies(func([]config.ProxySite) ([]config.ProxySite, error) {
+		return []config.ProxySite{{ID: "broken", Enabled: true, SSL: true, CertID: "missing"}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.ConfDir(), "broken.conf")
+	old := "# Site: previous (ID: broken)\n"
+	if err := os.WriteFile(path, []byte(old), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.syncAllSitesLocked(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != old {
+		t.Fatalf("lost previous config: %q, %v", data, err)
+	}
+}
+
 func TestEmbeddedNginxStartWithoutSites(t *testing.T) {
 	store, err := config.NewStore(t.TempDir())
 	if err != nil {

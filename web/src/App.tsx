@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Box,
   ChevronRight,
   Globe,
   KeyRound,
@@ -26,6 +27,7 @@ import { NodeSwitcher } from './components/NodeSwitcher';
 import { SetupPage } from './pages/SetupPage';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
+const DockerPage = React.lazy(() => import('./pages/DockerPage').then(module => ({ default: module.DockerPage })));
 import { FleetPage } from './pages/FleetPage';
 import { FirewallPage } from './pages/FirewallPage';
 import { SecurityPage } from './pages/SecurityPage';
@@ -52,8 +54,9 @@ const navGroups = [
     items: [
       { key: 'firewall', label: '端口通行', icon: Shield },
       { key: 'security', label: '入侵防护', icon: ShieldAlert },
-      { key: 'nginx', label: 'Nginx 反代', icon: Globe },
+      { key: 'nginx', label: 'Nginx 网站', icon: Globe },
       { key: 'certs', label: 'SSL 证书', icon: KeyRound },
+      { key: 'docker', label: 'Docker 容器', icon: Box },
     ],
   },
   {
@@ -255,6 +258,7 @@ function Workspace({ auth, handleLogout, theme, tab, setTab, nodes, selectNode, 
       if (item.key === 'security') return features.securityAudit || features.intrusionProtection;
       if (item.key === 'nginx') return features.nginx;
       if (item.key === 'certs') return features.certificates;
+      if (item.key === 'docker') return features.docker;
       if (item.key === 'rdp') return features.rdp;
       if (item.key === 'ssh') return features.embeddedSsh;
       if (item.key === 'terminal') return features.webTerminal;
@@ -425,6 +429,7 @@ function Workspace({ auth, handleLogout, theme, tab, setTab, nodes, selectNode, 
                 {activeTab === 'security' && (capabilities?.os === 'linux' ? <LinuxSecurityPage /> : <SecurityPage onNavigate={setTab} />)}
                 {activeTab === 'nginx' && <NginxPage linux={capabilities?.os === 'linux'} firewall={!!capabilities?.features.firewall} />}
                 {activeTab === 'certs' && <CertsPage />}
+                {activeTab === 'docker' && <React.Suspense fallback={<Loading />}><DockerPage /></React.Suspense>}
                 {activeTab === 'rdp' && <RdpPage onNavigate={setTab} />}
                 {activeTab === 'ssh' && <SshPage />}
                 {activeTab === 'terminal' && <React.Suspense fallback="正在加载终端…"><TerminalPage /></React.Suspense>}

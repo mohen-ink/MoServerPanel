@@ -1,11 +1,64 @@
 package nginx
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mohen-ink/MoServerPanel/internal/config"
 )
+
+func TestRenderStaticSite(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "public files")
+	site := config.ProxySite{Name: "frontend", Type: "static", RootDir: root, ClientMaxBodySize: "8m"}
+	render := func(want ...string) string {
+		t.Helper()
+		out, err := RenderSiteConfig(site, &config.Certificate{CertPath: "cert.pem", KeyPath: "key.pem"}, "/challenge")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range want {
+			if !strings.Contains(out, part) {
+				t.Errorf("missing %q in:\n%s", part, out)
+			}
+		}
+		return out
+	}
+	out := render(
+		`root "`+filepath.ToSlash(root)+`";`, "index index.html index.htm;",
+		"client_max_body_size 8m;", "try_files $uri $uri/ =404;",
+		"location ~ /\\.(?!well-known).* {\n        return 404;",
+		"location ^~ /.well-known/acme-challenge/", `root "/challenge";`,
+	)
+	if strings.Contains(out, "proxy_") {
+		t.Fatalf("unexpected proxy directives:\n%s", out)
+	}
+
+	site.SPAFallback, site.SSL, site.ForceHTTPS = true, true, true
+	site.IndexFiles = []string{"home.html", "index.html"}
+	site.CustomConfig = "location /api/ { proxy_pass http://127.0.0.1:3000; }"
+	render("listen 80;", "listen 443 ssl;", "return 301 https://$host$request_uri;",
+		"location ^~ /.well-known/acme-challenge/", "index home.html index.html;",
+		"try_files $uri $uri/ /home.html =404;\n    }\n\n    # Custom directives\n    "+site.CustomConfig)
+	site.ListenPort = 8443
+	out = render("error_page 497 =301 https://$host:8443$request_uri;")
+	if strings.Contains(out, "listen 80;") {
+		t.Fatal("non-standard HTTPS port should not bind 80")
+	}
+}
+
+func TestLegacyProxyRendersIdentically(t *testing.T) {
+	site := config.ProxySite{Name: "legacy", Upstream: "http://localhost:3000", WebSocket: true, RealIPHeaders: true}
+	legacy, err := RenderSiteConfig(site, nil, "/challenge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.Type = "proxy"
+	explicit, err := RenderSiteConfig(site, nil, "/challenge")
+	if err != nil || legacy != explicit || !strings.Contains(legacy, "proxy_pass "+site.Upstream+";") || strings.Contains(legacy, "try_files") {
+		t.Fatalf("legacy proxy changed: %v\n%s\n%s", err, legacy, explicit)
+	}
+}
 
 func TestRenderSiteConfig(t *testing.T) {
 	site := config.ProxySite{

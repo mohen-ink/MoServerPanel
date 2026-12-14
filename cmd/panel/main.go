@@ -152,6 +152,8 @@ func runPanel(ctx context.Context, dataDir, addrOverride string, portOverride in
 	}
 
 	srv := api.NewServer(Version, store, authMgr, sysCollector, fwMgr, nginxMgr, acmeMgr, platform, secMgr, updaterMgr)
+	context.AfterFunc(runCtx, srv.Shutdown)
+	defer srv.Shutdown()
 	defer srv.Hub().CloseAll()
 	if cfg.Fleet.Mode == "agent" {
 		agent, err := fleet.StartAgent(runCtx, store, Version, sysCollector, srv.FleetHandler)

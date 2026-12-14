@@ -93,6 +93,20 @@ server {
     }
 {{- end }}
 
+{{- if eq .Site.Type "static" }}
+
+    root "{{ .Site.RootDir }}";
+    index {{ .IndexFiles }};
+
+    location ~ /\.(?!well-known).* {
+        return 404;
+    }
+
+    location / {
+        try_files $uri $uri/{{ if .Site.SPAFallback }} /{{ index .Site.IndexFiles 0 }}{{ end }} =404;
+    }
+{{- else }}
+
     location / {
         proxy_pass {{ .Site.Upstream }};
         proxy_http_version 1.1;
@@ -109,6 +123,7 @@ server {
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
     }
+{{- end }}
 {{- if .CustomConfig }}
 
     # Custom directives
@@ -148,6 +163,7 @@ type siteTemplateData struct {
 	KeyPath          string
 	MaxBodySize      string
 	ACMEWebroot      string
+	IndexFiles       string
 	CustomConfig     string
 }
 
@@ -161,6 +177,15 @@ func RenderMasterConfig() string {
 func nginxPath(path string) string { return strings.ReplaceAll(filepath.ToSlash(path), `\`, "/") }
 
 func RenderSiteConfig(site config.ProxySite, cert *config.Certificate, acmeWebroot string) (string, error) {
+	site.Type = effectiveSiteType(site.Type)
+	if err := validateSiteDirectives(site.Name, site.Type, site.RootDir, site.IndexFiles); err != nil {
+		return "", err
+	}
+	if site.Type == "static" {
+		site.RootDir = nginxPath(site.RootDir)
+		site.IndexFiles = defaultIndexFiles(site.IndexFiles)
+	}
+
 	serverName := "_"
 	if len(site.Domains) > 0 {
 		cleaned := make([]string, 0, len(site.Domains))
@@ -193,6 +218,7 @@ func RenderSiteConfig(site config.ProxySite, cert *config.Certificate, acmeWebro
 		SamePortRedirect: samePortRedirect,
 		MaxBodySize:      maxBody,
 		ACMEWebroot:      nginxPath(acmeWebroot),
+		IndexFiles:       strings.Join(site.IndexFiles, " "),
 		CustomConfig:     indentLines(strings.TrimSpace(site.CustomConfig), "    "),
 	}
 
