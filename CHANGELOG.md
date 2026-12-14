@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-14
+
+### Added
+- **多机一键批量更新（支持全选与勾选）**：多机总览新增「批量更新」弹窗，自动检查最新版本并标注可更新节点，支持全选可更新/全选在线/逐台勾选；执行时优先并行更新所选被管节点并等待重连，最后再更新主控本机，避免中断远程隧道，并支持失败节点一键重试。
+
+### Changed
+- **Linux 入侵防护（Fail2Ban）后端真分页与缓存提速**：新增 `GET /api/system/fail2ban/bans` 服务端分页检索接口与 `GET /api/system/fail2ban?summary=1` 轻量摘要模式；为 Fail2Ban 状态读取加入 5 秒并发去重缓存（写操作即时失效）及 60 秒 SSH 策略缓存，前端首屏不再等待 `journalctl` 攻击日志即可秒开（旧版远程节点自动降级兼容）。
+
 ## [0.2.7] - 2026-12-14
 
 ### Added
@@ -217,7 +225,8 @@ MoServerPanel 首次支持 Linux。Windows 用户继续使用 `mo-server-panel.e
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.4...v0.2.5
