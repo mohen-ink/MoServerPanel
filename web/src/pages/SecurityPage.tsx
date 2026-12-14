@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Pagination } from '../components/Pagination';
 import {
   Activity,
   Ban,
@@ -421,16 +422,12 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
     });
   };
 
-  if (loading && !overview) {
-    return <Loading text="正在加载入侵防护状态..." />;
-  }
+  const [banPage, setBanPage] = useState(1);
+  const [banPageSize, setBanPageSize] = useState(20);
+  const [eventPage, setEventPage] = useState(1);
+  const [eventPageSize, setEventPageSize] = useState(20);
 
-  const fw = overview?.firewallStatus;
-  const audit = overview?.auditStatus;
-  const stats = overview?.stats;
-  const monitor = overview?.monitorStatus;
-
-  const filteredBans = bans.filter((b) => {
+  const filteredBans = useMemo(() => bans.filter((b) => {
     if (banNsFilter && b.namespace !== banNsFilter) return false;
     if (!banSearch.trim()) return true;
     const q = banSearch.toLowerCase();
@@ -439,9 +436,9 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
       (b.username || '').toLowerCase().includes(q) ||
       (b.reason || '').toLowerCase().includes(q)
     );
-  });
+  }), [bans, banNsFilter, banSearch]);
 
-  const filteredEvents = events.filter((ev) => {
+  const filteredEvents = useMemo(() => events.filter((ev) => {
     if (eventNsFilter && ev.namespace !== eventNsFilter) return false;
     if (eventActionFilter && ev.action !== eventActionFilter) return false;
     if (!eventSearch.trim()) return true;
@@ -451,7 +448,36 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
       (ev.username || '').toLowerCase().includes(q) ||
       (ev.detail || '').toLowerCase().includes(q)
     );
-  });
+  }), [events, eventNsFilter, eventActionFilter, eventSearch]);
+
+  useEffect(() => {
+    setBanPage(1);
+  }, [banSearch, banNsFilter, banPageSize]);
+
+  useEffect(() => {
+    setEventPage(1);
+  }, [eventSearch, eventNsFilter, eventActionFilter, eventPageSize]);
+
+  const safeBanPage = Math.min(banPage, Math.max(1, Math.ceil(filteredBans.length / banPageSize)));
+  const pagedBans = useMemo(
+    () => filteredBans.slice((safeBanPage - 1) * banPageSize, safeBanPage * banPageSize),
+    [filteredBans, safeBanPage, banPageSize]
+  );
+
+  const safeEventPage = Math.min(eventPage, Math.max(1, Math.ceil(filteredEvents.length / eventPageSize)));
+  const pagedEvents = useMemo(
+    () => filteredEvents.slice((safeEventPage - 1) * eventPageSize, safeEventPage * eventPageSize),
+    [filteredEvents, safeEventPage, eventPageSize]
+  );
+
+  if (loading && !overview) {
+    return <Loading text="正在加载入侵防护状态..." />;
+  }
+
+  const fw = overview?.firewallStatus;
+  const audit = overview?.auditStatus;
+  const stats = overview?.stats;
+  const monitor = overview?.monitorStatus;
 
   const activeModulesCount =
     (overview?.policy.rdp.enabled ? 1 : 0) +
@@ -834,7 +860,7 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                     </tr>
                   </THead>
                   <TBody>
-                    {filteredBans.map((b) => {
+                    {pagedBans.map((b) => {
                       const nsMeta = NAMESPACE_META[b.namespace] || {
                         label: b.namespace,
                         tone: 'neutral' as const,
@@ -938,6 +964,15 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                     })}
                   </TBody>
                 </Table>
+              )}
+              {filteredBans.length > 0 && (
+                <Pagination
+                  total={filteredBans.length}
+                  page={safeBanPage}
+                  pageSize={banPageSize}
+                  onPageChange={setBanPage}
+                  onPageSizeChange={setBanPageSize}
+                />
               )}
             </Card>
           </div>
@@ -1118,7 +1153,7 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                       </tr>
                     </THead>
                     <TBody>
-                      {filteredEvents.map((ev) => {
+                      {pagedEvents.map((ev) => {
                         const act = ACTION_META[ev.action] || {
                           label: ev.action,
                           tone: 'neutral' as const,
@@ -1162,6 +1197,15 @@ export const SecurityPage: React.FC<{ onNavigate?: (tab: string) => void }> = ({
                       })}
                     </TBody>
                   </Table>
+                )}
+                {filteredEvents.length > 0 && (
+                  <Pagination
+                    total={filteredEvents.length}
+                    page={safeEventPage}
+                    pageSize={eventPageSize}
+                    onPageChange={setEventPage}
+                    onPageSizeChange={setEventPageSize}
+                  />
                 )}
               </Card>
             </div>

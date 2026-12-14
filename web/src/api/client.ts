@@ -92,6 +92,20 @@ export interface CreateContainerRequest {
   cmd?: string[];
 }
 
+export interface ContainerEditConfig {
+  id: string;
+  name: string;
+  image: string;
+  ports: DockerPort[];
+  volumes: DockerMount[];
+  env: string[];
+  network: string;
+  restartPolicy: '' | 'no' | 'always' | 'unless-stopped' | 'on-failure';
+  cmd?: string[];
+  composeProject?: string;
+  running: boolean;
+}
+
 export interface ComposeProject {
   name: string;
   status: string;
@@ -790,6 +804,13 @@ export function createNodeClient(nodeId: string | null) {
     dockerNetworks: (signal?: AbortSignal) => nodeRequest<{ items: DockerNetwork[] }>('/docker/networks', { signal }),
     dockerCreate: (payload: CreateContainerRequest) =>
       nodeRequest<{ id: string }>('/docker/containers', { method: 'POST', body: JSON.stringify(payload) }),
+    dockerContainerConfig: (id: string, signal?: AbortSignal) =>
+      nodeRequest<ContainerEditConfig>(`/docker/containers/${encodeURIComponent(id)}/config`, { signal }),
+    dockerUpdateContainer: (id: string, payload: CreateContainerRequest) =>
+      nodeRequest<{ id: string }>(`/docker/containers/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
     dockerCompose: (signal?: AbortSignal) =>
       nodeRequest<{ items: ComposeProject[]; appsDir: string }>('/docker/compose', { signal }),
     composeFiles: (name: string, signal?: AbortSignal) =>
@@ -1061,6 +1082,20 @@ export function createNodeClient(nodeId: string | null) {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
+    issueACMECertAsync: (payload: {
+      name: string;
+      domains: string[];
+      email: string;
+      challenge: string;
+      dnsAccountId?: string;
+      providerConfig?: Record<string, string>;
+      autoRenew: boolean;
+      staging?: boolean;
+    }) =>
+      nodeRequest<{ job: Job }>('/certs/acme/async', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
     updateCert: (
       id: string,
       payload: {
@@ -1076,6 +1111,8 @@ export function createNodeClient(nodeId: string | null) {
         body: JSON.stringify(payload),
       }),
     renewCert: (id: string) => nodeRequest<Certificate>(`/certs/${id}/renew`, { method: 'POST' }),
+    renewCertAsync: (id: string) =>
+      nodeRequest<{ job: Job }>(`/certs/${id}/renew/async`, { method: 'POST' }),
     deleteCert: (id: string) => nodeRequest<{ ok: boolean }>(`/certs/${id}`, { method: 'DELETE' }),
 
     listDNSAccounts: () => nodeRequest<{ items: DNSAccount[] }>('/dns-accounts'),

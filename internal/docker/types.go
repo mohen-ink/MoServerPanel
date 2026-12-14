@@ -72,3 +72,17 @@ type CreateContainerRequest struct {
 	RestartPolicy string        `json:"restartPolicy"`
 	Cmd           []string      `json:"cmd"`
 }
+
+type ContainerEditConfig struct {
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	Image          string        `json:"image"`
+	Ports          []PortMapping `json:"ports"`
+	Volumes        []VolumeMount `json:"volumes"`
+	Env            []string      `json:"env"`
+	Network        string        `json:"network"`
+	RestartPolicy  string        `json:"restartPolicy"`
+	Cmd            []string      `json:"cmd"`
+	ComposeProject string        `json:"composeProject,omitempty"`
+	Running        bool          `json:"running"`
+}

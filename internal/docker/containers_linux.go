@@ -3,6 +3,8 @@ package docker
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -193,6 +195,132 @@ func (m *Manager) CreateContainer(ctx context.Context, req CreateContainerReques
 			return "", fmt.Errorf("启动失败：%v，回滚失败，请检查容器 %s：%v", err, created.ID, rollback)
 		}
 		return "", fmt.Errorf("启动失败，已删除新建容器：%w", err)
+	}
+	return created.ID, nil
+}
+
+func (m *Manager) inspectContainerRaw(ctx context.Context, id string) ([]byte, error) {
+	if err := ValidateContainerID(id); err != nil {
+		return nil, err
+	}
+	resp, err := m.do(ctx, m.short, "GET", "/containers/"+id+"/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+}
+
+func (m *Manager) InspectContainerConfig(ctx context.Context, id string) (ContainerEditConfig, error) {
+	raw, err := m.inspectContainerRaw(ctx, id)
+	if err != nil {
+		return ContainerEditConfig{}, err
+	}
+	cfg, _, err := ParseContainerInspect(raw)
+	return cfg, err
+}
+
+func (m *Manager) renameContainer(ctx context.Context, id, name string) error {
+	return m.call(ctx, "POST", "/containers/"+id+"/rename?name="+url.QueryEscape(name), nil)
+}
+
+func (m *Manager) RecreateContainer(ctx context.Context, id string, req CreateContainerRequest) (string, error) {
+	raw, err := m.inspectContainerRaw(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	existing, meta, err := ParseContainerInspect(raw)
+	if err != nil {
+		return "", err
+	}
+	if !fullContainerID.MatchString(existing.ID) {
+		return "", errors.New("引擎返回的容器 ID 无效")
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		req.Name = existing.Name
+	}
+
+	body, err := BuildContainerCreateBody(req)
+	if err != nil {
+		return "", err
+	}
+	if len(meta.Labels) > 0 {
+		body["Labels"] = meta.Labels
+	}
+	if meta.User != "" {
+		body["User"] = meta.User
+	}
+	if meta.WorkingDir != "" {
+		body["WorkingDir"] = meta.WorkingDir
+	}
+	if len(meta.Entrypoint) > 0 {
+		body["Entrypoint"] = meta.Entrypoint
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	backupName := fmt.Sprintf("%s_msp_bak_%s", existing.Name, hex.EncodeToString(rnd[:]))
+
+	wasRunning := existing.Running
+	if wasRunning {
+		if err := m.ContainerAction(ctx, existing.ID, "stop"); err != nil {
+			return "", fmt.Errorf("停止原容器失败: %w", err)
+		}
+	}
+
+	rollbackOld := func(cause error, newID string) (string, error) {
+		rctx := context.WithoutCancel(ctx)
+		if newID != "" {
+			_ = m.RemoveContainer(rctx, newID, true)
+		}
+		if rerr := m.renameContainer(rctx, existing.ID, existing.Name); rerr != nil {
+			return "", fmt.Errorf("%w（且恢复原容器名称失败: %v，原容器当前名称为 %s）", cause, rerr, backupName)
+		}
+		if wasRunning {
+			if serr := m.ContainerAction(rctx, existing.ID, "start"); serr != nil {
+				return "", fmt.Errorf("%w（已恢复原容器名，但重启原容器失败: %v）", cause, serr)
+			}
+		}
+		return "", fmt.Errorf("%w（已自动回滚原容器）", cause)
+	}
+
+	if err := m.renameContainer(ctx, existing.ID, backupName); err != nil {
+		if wasRunning {
+			_ = m.ContainerAction(context.WithoutCancel(ctx), existing.ID, "start")
+		}
+		return "", fmt.Errorf("重命名原容器失败: %w", err)
+	}
+
+	path := "/containers/create?name=" + url.QueryEscape(req.Name)
+	resp, err := m.do(ctx, m.short, "POST", path, bytes.NewReader(data))
+	if err != nil {
+		var engine *EngineError
+		if errors.As(err, &engine) && engine.Code == http.StatusNotFound {
+			return rollbackOld(&EngineError{404, "本地镜像不存在，请先到「镜像管理」拉取镜像"}, "")
+		}
+		return rollbackOld(fmt.Errorf("创建新容器失败: %w", err), "")
+	}
+	defer resp.Body.Close()
+	var created struct{ ID string }
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		return rollbackOld(fmt.Errorf("解析新容器响应失败: %w", err), "")
+	}
+	if err := ValidateContainerID(created.ID); err != nil {
+		return rollbackOld(err, "")
+	}
+
+	if wasRunning {
+		if err := m.ContainerAction(ctx, created.ID, "start"); err != nil {
+			return rollbackOld(fmt.Errorf("启动新容器失败: %w", err), created.ID)
+		}
+	}
+
+	if err := m.RemoveContainer(context.WithoutCancel(ctx), existing.ID, false); err != nil {
+		return created.ID, nil
 	}
 	return created.ID, nil
 }

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -155,6 +156,7 @@ func ValidateImageRef(ref string) error {
 var (
 	ErrInvalidInput = errors.New("参数错误")
 	envKey          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	volumeNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 )
 
 func invalid(msg string) error { return fmt.Errorf("%w：%s", ErrInvalidInput, msg) }
@@ -206,8 +208,9 @@ func BuildContainerCreateBody(req CreateContainerRequest) (map[string]any, error
 	}
 	var binds []string
 	for _, v := range req.Volumes {
-		if !path.IsAbs(v.HostPath) || !path.IsAbs(v.ContainerPath) || strings.ContainsAny(v.HostPath+v.ContainerPath, ":\x00") {
-			return nil, invalid("挂载路径必须为绝对路径，且不能包含冒号")
+		hostOK := path.IsAbs(v.HostPath) || volumeNameRe.MatchString(v.HostPath)
+		if !hostOK || !path.IsAbs(v.ContainerPath) || strings.ContainsAny(v.HostPath+v.ContainerPath, ":\x00") {
+			return nil, invalid("挂载源必须为绝对路径或合法卷名，容器路径必须为绝对路径且不能包含冒号")
 		}
 		bind := v.HostPath + ":" + v.ContainerPath
 		if v.ReadOnly {
@@ -224,4 +227,134 @@ func BuildContainerCreateBody(req CreateContainerRequest) (map[string]any, error
 		body["Cmd"] = req.Cmd
 	}
 	return body, nil
+}
+
+type ContainerInspectMeta struct {
+	Labels     map[string]string
+	User       string
+	WorkingDir string
+	Entrypoint []string
+}
+
+func ParseContainerInspect(raw []byte) (ContainerEditConfig, ContainerInspectMeta, error) {
+	var data struct {
+		ID    string
+		Name  string
+		State struct {
+			Running bool
+		}
+		Config struct {
+			Image      string
+			Env        []string
+			Cmd        []string
+			Entrypoint []string
+			User       string
+			WorkingDir string
+			Labels     map[string]string
+		}
+		HostConfig struct {
+			Binds         []string
+			NetworkMode   string
+			RestartPolicy struct {
+				Name string
+			}
+			PortBindings map[string][]struct {
+				HostIP   string `json:"HostIp"`
+				HostPort string `json:"HostPort"`
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return ContainerEditConfig{}, ContainerInspectMeta{}, fmt.Errorf("解析容器详情失败: %w", err)
+	}
+
+	ports := []PortMapping{}
+	portKeys := make([]string, 0, len(data.HostConfig.PortBindings))
+	for k := range data.HostConfig.PortBindings {
+		portKeys = append(portKeys, k)
+	}
+	sort.Strings(portKeys)
+	for _, key := range portKeys {
+		portStr, proto, _ := strings.Cut(key, "/")
+		cp, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil || cp == 0 {
+			continue
+		}
+		if proto == "" {
+			proto = "tcp"
+		}
+		for _, b := range data.HostConfig.PortBindings[key] {
+			hp, err := strconv.ParseUint(strings.TrimSpace(b.HostPort), 10, 16)
+			if err != nil || hp == 0 {
+				continue
+			}
+			hostIP := strings.TrimSpace(b.HostIP)
+			if hostIP == "" {
+				hostIP = "0.0.0.0"
+			}
+			ports = append(ports, PortMapping{
+				HostIP:        hostIP,
+				HostPort:      uint16(hp),
+				ContainerPort: uint16(cp),
+				Protocol:      proto,
+			})
+		}
+	}
+
+	volumes := []VolumeMount{}
+	for _, bind := range data.HostConfig.Binds {
+		parts := strings.Split(bind, ":")
+		if len(parts) < 2 {
+			continue
+		}
+		ro := false
+		if len(parts) >= 3 {
+			for _, mode := range strings.Split(parts[2], ",") {
+				if mode == "ro" {
+					ro = true
+				}
+			}
+		}
+		volumes = append(volumes, VolumeMount{
+			HostPath:      parts[0],
+			ContainerPath: parts[1],
+			ReadOnly:      ro,
+		})
+	}
+
+	restart := data.HostConfig.RestartPolicy.Name
+	switch restart {
+	case "no", "always", "unless-stopped", "on-failure":
+	default:
+		restart = "no"
+	}
+
+	network := data.HostConfig.NetworkMode
+	if network == "default" {
+		network = ""
+	}
+
+	cfg := ContainerEditConfig{
+		ID:             data.ID,
+		Name:           strings.TrimPrefix(data.Name, "/"),
+		Image:          data.Config.Image,
+		Ports:          ports,
+		Volumes:        volumes,
+		Env:            data.Config.Env,
+		Network:        network,
+		RestartPolicy:  restart,
+		Cmd:            data.Config.Cmd,
+		ComposeProject: data.Config.Labels["com.docker.compose.project"],
+		Running:        data.State.Running,
+	}
+	if cfg.Env == nil {
+		cfg.Env = []string{}
+	}
+	meta := ContainerInspectMeta{
+		Labels:     data.Config.Labels,
+		User:       data.Config.User,
+		WorkingDir: data.Config.WorkingDir,
+		Entrypoint: data.Config.Entrypoint,
+	}
+	return cfg, meta, nil
 }

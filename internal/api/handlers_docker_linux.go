@@ -61,6 +61,20 @@ func (s *Server) registerDockerRoutes() {
 		id, err := s.dockerMgr.CreateContainer(r.Context(), req)
 		dockerResponse(w, map[string]string{"id": id}, err)
 	})
+	handle("GET /api/docker/containers/{id}/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		cfg, err := s.dockerMgr.InspectContainerConfig(r.Context(), r.PathValue("id"))
+		dockerResponse(w, cfg, err)
+	})
+	handle("PUT /api/docker/containers/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req docker.CreateContainerRequest
+		if decodeJSON(r, &req) != nil {
+			writeError(w, 400, "请检查请求格式和端口范围")
+			return
+		}
+		id, err := s.dockerMgr.RecreateContainer(r.Context(), r.PathValue("id"), req)
+		dockerResponse(w, map[string]string{"id": id}, err)
+	})
 	handle("GET /api/docker/compose", func(w http.ResponseWriter, r *http.Request) {
 		items, err := s.dockerMgr.ListCompose(r.Context())
 		dockerResponse(w, map[string]any{"items": items, "appsDir": docker.AppsDir}, err)

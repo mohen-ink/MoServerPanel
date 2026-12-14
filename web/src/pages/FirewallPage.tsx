@@ -49,7 +49,7 @@ const emptyForm = {
   remark: '',
 };
 
-type Rule = typeof emptyForm & { id: string; family?: string };
+type Rule = typeof emptyForm & { id: string; family?: string; group?: string };
 
 function matchesPort(r: Rule, p: Pick<ListeningPort, 'protocol' | 'port'>) {
   if (r.protocol !== 'Any' && r.protocol !== p.protocol) return false;
@@ -94,7 +94,7 @@ export const FirewallPage: React.FC = () => {
   const rules: Rule[] = [...managed];
   for (const r of sysRules) {
     if (linux && r.editId) rules.push({
-      id: r.editId, family: r.family, name: '', remark: r.remark || '',
+      id: r.editId, family: r.family, group: r.group || '', name: '', remark: r.remark || '',
       protocol: r.protocol, port: r.localPort, remoteAddress: r.remoteAddress,
       action: r.action, enabled: r.enabled,
     });
@@ -102,7 +102,7 @@ export const FirewallPage: React.FC = () => {
   const portCount = rules.filter(r => r.protocol !== 'IP').length;
   const query = search.trim().toLowerCase();
   const visible = rules.filter(r => (r.protocol === 'IP') === ipTab && (!query ||
-    [r.name, r.remark, r.protocol, r.port, r.remoteAddress, r.family].join(' ').toLowerCase().includes(query)));
+    [r.name, r.remark, r.protocol, r.port, r.remoteAddress, r.family, r.group].join(' ').toLowerCase().includes(query)));
   const other = sysRules.filter(r => !r.managed && !r.editId);
 
   const refresh = async () => {
@@ -252,7 +252,10 @@ export const FirewallPage: React.FC = () => {
                         {r.family && <span className="ml-2 text-fg-3 text-xs">{r.family}</span>}
                       </Td>
                       <Td className="max-w-[260px]">
-                        <div className="truncate" title={r.name || r.remark}>{r.name || r.remark || '—'}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {r.group && <Badge tone="neutral" className="shrink-0 font-mono text-[11px]">{r.group}</Badge>}
+                          <div className="truncate" title={r.name || r.remark}>{r.name || r.remark || (r.group ? '' : '—')}</div>
+                        </div>
                         {r.remark && r.name && r.remark !== r.name && <div className="truncate text-xs text-fg-2" title={r.remark}>{r.remark}</div>}
                       </Td>
                       <Td><Switch checked={r.enabled} disabled={submitting || loading} onChange={enabled => save(r, {...r, enabled}, true)} /></Td>

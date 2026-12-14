@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,14 +23,55 @@ import (
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/lego"
+	legolog "github.com/go-acme/lego/v4/log"
 	"github.com/go-acme/lego/v4/providers/dns/alidns"
 	"github.com/go-acme/lego/v4/providers/dns/cloudflare"
 	"github.com/go-acme/lego/v4/providers/http/webroot"
 	"github.com/go-acme/lego/v4/registration"
 
 	"github.com/mohen-ink/MoServerPanel/internal/config"
+	"github.com/mohen-ink/MoServerPanel/internal/netproxy"
 	"github.com/mohen-ink/MoServerPanel/internal/nginx"
 )
+
+// ProgressFunc receives live ACME stage, percentage (negative to keep current), and log lines.
+type ProgressFunc func(stage string, pct float64, line string)
+
+type legoLogAdapter struct {
+	emit func(string)
+}
+
+func (l legoLogAdapter) emitText(s string) {
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			l.emit(trimmed)
+		}
+	}
+}
+
+func (l legoLogAdapter) Fatal(args ...any)                 { l.emitText(fmt.Sprint(args...)) }
+func (l legoLogAdapter) Fatalln(args ...any)               { l.emitText(fmt.Sprintln(args...)) }
+func (l legoLogAdapter) Fatalf(format string, args ...any) { l.emitText(fmt.Sprintf(format, args...)) }
+func (l legoLogAdapter) Print(args ...any)                 { l.emitText(fmt.Sprint(args...)) }
+func (l legoLogAdapter) Println(args ...any)               { l.emitText(fmt.Sprintln(args...)) }
+func (l legoLogAdapter) Printf(format string, args ...any) { l.emitText(fmt.Sprintf(format, args...)) }
+
+func emitProgress(progress ProgressFunc, stage string, pct float64, line string) {
+	if progress != nil {
+		progress(stage, pct, line)
+	}
+}
+
+func (m *Manager) httpClient(timeout time.Duration) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = netproxy.ProxyFunc(func() config.ProxyConfig {
+		return m.store.GetConfig().Proxy
+	})
+	return &http.Client{
+		Transport: tr,
+		Timeout:   timeout,
+	}
+}
 
 type IssueRequest struct {
 	Name           string            `json:"name"`
@@ -122,17 +164,31 @@ func saveACMEUser(path string, u *acmeUser) error {
 	return config.WritePrivate(path, raw)
 }
 
-func (m *Manager) IssueACME(req IssueRequest) (config.Certificate, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+type resolvedIssue struct {
+	domains           []string
+	email             string
+	challenge         string
+	dnsAccountID      string
+	providerCfg       map[string]string
+	storedProviderCfg map[string]string
+}
 
+func (m *Manager) ValidateIssueRequest(req IssueRequest) ([]string, error) {
+	resolved, err := m.resolveIssueRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	return resolved.domains, nil
+}
+
+func (m *Manager) resolveIssueRequest(req IssueRequest) (resolvedIssue, error) {
 	domains := cleanDomains(req.Domains)
 	if len(domains) == 0 {
-		return config.Certificate{}, errors.New("请至少填写一个有效域名")
+		return resolvedIssue{}, errors.New("请至少填写一个有效域名")
 	}
 	email := strings.TrimSpace(req.Email)
 	if email == "" || !strings.Contains(email, "@") {
-		return config.Certificate{}, errors.New("请填写有效的邮箱地址（用于 Let's Encrypt 账户注册）")
+		return resolvedIssue{}, errors.New("请填写有效的邮箱地址（用于 Let's Encrypt 账户注册）")
 	}
 	challenge := strings.ToLower(strings.TrimSpace(req.Challenge))
 	dnsAccountID := strings.TrimSpace(req.DNSAccountID)
@@ -142,7 +198,7 @@ func (m *Manager) IssueACME(req IssueRequest) (config.Certificate, error) {
 	if dnsAccountID != "" {
 		acc, ok := m.store.GetDNSAccount(dnsAccountID)
 		if !ok {
-			return config.Certificate{}, errors.New("所选 DNS 账号不存在")
+			return resolvedIssue{}, errors.New("所选 DNS 账号不存在")
 		}
 		challenge = acc.Provider
 		providerCfg = acc.Config
@@ -151,16 +207,60 @@ func (m *Manager) IssueACME(req IssueRequest) (config.Certificate, error) {
 			challenge = "http01"
 		}
 		if challenge == "dns" {
-			return config.Certificate{}, errors.New("请选择一个已保存的 DNS 账号")
+			return resolvedIssue{}, errors.New("请选择一个已保存的 DNS 账号")
 		}
 		storedProviderCfg = req.ProviderConfig
 	}
+	return resolvedIssue{
+		domains:           domains,
+		email:             email,
+		challenge:         challenge,
+		dnsAccountID:      dnsAccountID,
+		providerCfg:       providerCfg,
+		storedProviderCfg: storedProviderCfg,
+	}, nil
+}
 
-	res, err := m.obtainCertResource(domains, email, challenge, providerCfg, req.Staging)
+func (m *Manager) PrepareRenew(id string) (config.Certificate, error) {
+	existing, ok := m.store.GetCert(id)
+	if !ok {
+		return config.Certificate{}, errors.New("证书不存在")
+	}
+	if existing.Source != "acme" {
+		return config.Certificate{}, errors.New("仅 Let's Encrypt ACME 证书支持自动续期")
+	}
+	if _, _, err := m.resolveCertChallenge(existing); err != nil {
+		return config.Certificate{}, err
+	}
+	return existing, nil
+}
+
+func (m *Manager) IssueACME(req IssueRequest) (config.Certificate, error) {
+	return m.IssueACMEWithProgress(req, nil)
+}
+
+func (m *Manager) IssueACMEWithProgress(req IssueRequest, progress ProgressFunc) (config.Certificate, error) {
+	emitProgress(progress, "等待 ACME 队列", 5, "正在获取证书签发锁...")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	resolved, err := m.resolveIssueRequest(req)
+	if err != nil {
+		return config.Certificate{}, err
+	}
+	domains := resolved.domains
+	email := resolved.email
+	challenge := resolved.challenge
+	dnsAccountID := resolved.dnsAccountID
+	providerCfg := resolved.providerCfg
+	storedProviderCfg := resolved.storedProviderCfg
+
+	res, err := m.obtainCertResource(domains, email, challenge, providerCfg, req.Staging, progress)
 	if err != nil {
 		return config.Certificate{}, err
 	}
 
+	emitProgress(progress, "校验并保存证书", 85, "已获取签发结果，正在校验 PEM 证书与私钥...")
 	info, err := ParseAndValidatePEM(res.Certificate, res.PrivateKey)
 	if err != nil {
 		return config.Certificate{}, err
@@ -216,6 +316,7 @@ func (m *Manager) IssueACME(req IssueRequest) (config.Certificate, error) {
 		return config.Certificate{}, err
 	}
 
+	emitProgress(progress, "签发完成", 100, fmt.Sprintf("证书「%s」签发成功，到期时间 %s", name, info.NotAfter.Format("2006-01-02 15:04:05")))
 	return m.sanitizeCert(cert), nil
 }
 
@@ -296,6 +397,11 @@ func (m *Manager) resolveCertChallenge(cert config.Certificate) (string, map[str
 }
 
 func (m *Manager) RenewCert(id string) (config.Certificate, error) {
+	return m.RenewCertWithProgress(id, nil)
+}
+
+func (m *Manager) RenewCertWithProgress(id string, progress ProgressFunc) (config.Certificate, error) {
+	emitProgress(progress, "等待 ACME 队列", 5, "正在获取证书续期锁...")
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -313,12 +419,13 @@ func (m *Manager) RenewCert(id string) (config.Certificate, error) {
 		return config.Certificate{}, err
 	}
 
-	res, err := m.obtainCertResource(existing.Domains, existing.ACMEEmail, challenge, providerCfg, existing.ACMEStaging)
+	res, err := m.obtainCertResource(existing.Domains, existing.ACMEEmail, challenge, providerCfg, existing.ACMEStaging, progress)
 	if err != nil {
 		m.recordRenewError(id, err)
 		return config.Certificate{}, err
 	}
 
+	emitProgress(progress, "校验并替换证书", 85, "已获取新证书，正在校验并原子替换本地证书文件...")
 	info, err := ParseAndValidatePEM(res.Certificate, res.PrivateKey)
 	if err != nil {
 		return config.Certificate{}, err
@@ -340,6 +447,7 @@ func (m *Manager) RenewCert(id string) (config.Certificate, error) {
 		}
 	}
 	rollback := func(cause error) error {
+		emitProgress(progress, "回滚原证书", -1, "部署失败，正在回滚至原证书文件...")
 		err := errors.Join(cause, config.WritePrivate(existing.CertPath, previousCert), config.WritePrivate(existing.KeyPath, previousKey))
 		if deployed {
 			err = errors.Join(err, m.nginxMgr.Reload())
@@ -353,6 +461,7 @@ func (m *Manager) RenewCert(id string) (config.Certificate, error) {
 		return config.Certificate{}, rollback(err)
 	}
 	if deployed {
+		emitProgress(progress, "重载 Nginx", 95, "检测到关联站点正在使用该证书，正在重载 Nginx...")
 		if err := m.nginxMgr.Reload(); err != nil {
 			return config.Certificate{}, rollback(err)
 		}
@@ -380,6 +489,7 @@ func (m *Manager) RenewCert(id string) (config.Certificate, error) {
 	}); err != nil {
 		return config.Certificate{}, rollback(err)
 	}
+	emitProgress(progress, "续期完成", 100, fmt.Sprintf("证书「%s」续期成功，新到期时间 %s", updated.Name, info.NotAfter.Format("2006-01-02 15:04:05")))
 	return m.sanitizeCert(updated), nil
 }
 
@@ -395,13 +505,23 @@ func (m *Manager) recordRenewError(id string, err error) {
 	})
 }
 
-func (m *Manager) obtainCertResource(domains []string, email, challenge string, providerCfg map[string]string, staging bool) (*certificate.Resource, error) {
+func (m *Manager) obtainCertResource(domains []string, email, challenge string, providerCfg map[string]string, staging bool, progress ProgressFunc) (*certificate.Resource, error) {
+	if progress != nil {
+		prevLogger := legolog.Logger
+		legolog.Logger = legoLogAdapter{emit: func(line string) {
+			progress("", -1, line)
+		}}
+		defer func() { legolog.Logger = prevLogger }()
+	}
+
+	emitProgress(progress, "准备 ACME 账户", 10, fmt.Sprintf("目标域名: %s（邮箱: %s，模式: %s）", strings.Join(domains, ", "), email, challenge))
 	user, accPath, err := m.loadOrCreateUser(email, staging)
 	if err != nil {
 		return nil, fmt.Errorf("准备 ACME 账户失败: %w", err)
 	}
 
 	legoCfg := lego.NewConfig(user)
+	legoCfg.HTTPClient = m.httpClient(60 * time.Second)
 	if staging {
 		legoCfg.CADirURL = lego.LEDirectoryStaging
 	} else {
@@ -415,6 +535,7 @@ func (m *Manager) obtainCertResource(domains []string, email, challenge string, 
 	}
 
 	if user.Registration == nil {
+		emitProgress(progress, "注册 ACME 账户", 20, "正在向 Let's Encrypt 注册新账户...")
 		reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 		if err != nil {
 			return nil, fmt.Errorf("注册 Let's Encrypt 账户失败: %w", err)
@@ -425,6 +546,7 @@ func (m *Manager) obtainCertResource(domains []string, email, challenge string, 
 
 	var res *certificate.Resource
 	obtainFn := func() error {
+		emitProgress(progress, "域名验证与签发中", 50, "已向 Let's Encrypt 提交订单，等待验证与签发（DNS-01 可能需要等待 TXT 传播）...")
 		var obtainErr error
 		res, obtainErr = client.Certificate.Obtain(certificate.ObtainRequest{
 			Domains: domains,
@@ -435,6 +557,7 @@ func (m *Manager) obtainCertResource(domains []string, email, challenge string, 
 
 	switch challenge {
 	case "http01":
+		emitProgress(progress, "配置 HTTP-01 验证", 30, "准备 HTTP-01 Webroot 目录与临时验证服务...")
 		dir := m.store.ACMEWebrootDir()
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, fmt.Errorf("创建 HTTP-01 验证目录失败: %w", err)
@@ -450,12 +573,14 @@ func (m *Manager) obtainCertResource(domains []string, email, challenge string, 
 			return nil, fmt.Errorf("申请证书失败 (HTTP-01): %w", err)
 		}
 	case "cloudflare":
+		emitProgress(progress, "配置 Cloudflare DNS-01", 30, "正在初始化 Cloudflare DNS API 客户端...")
 		token := strings.TrimSpace(providerCfg["apiToken"])
 		if token == "" {
 			return nil, errors.New("Cloudflare DNS 验证需要填写 API Token")
 		}
 		cfCfg := cloudflare.NewDefaultConfig()
 		cfCfg.AuthToken = token
+		cfCfg.HTTPClient = m.httpClient(30 * time.Second)
 		provider, err := cloudflare.NewDNSProviderConfig(cfCfg)
 		if err != nil {
 			return nil, fmt.Errorf("初始化 Cloudflare DNS 验证失败: %w", err)
@@ -467,6 +592,7 @@ func (m *Manager) obtainCertResource(domains []string, email, challenge string, 
 			return nil, fmt.Errorf("申请证书失败 (Cloudflare DNS-01): %w", err)
 		}
 	case "alidns":
+		emitProgress(progress, "配置阿里云 DNS-01", 30, "正在初始化阿里云 DNS API 客户端...")
 		ak := strings.TrimSpace(providerCfg["accessKeyId"])
 		sk := strings.TrimSpace(providerCfg["accessKeySecret"])
 		if ak == "" || sk == "" {

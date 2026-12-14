@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Box, Boxes, Download, FileText, HardDrive, Layers, Play, RefreshCw, RotateCw, Search,
+  Box, Boxes, Download, Edit2, FileText, HardDrive, Layers, Play, RefreshCw, RotateCw, Search,
   Server, Settings2, Square, Trash2, Plus, Terminal,
 } from 'lucide-react';
 import {
@@ -193,10 +193,11 @@ function PullImage({ visible, refresh }: { visible: boolean; refresh: () => void
   );
 }
 
-function ContainerTable({ items, busy, action, remove, logs, terminal }: {
+function ContainerTable({ items, busy, action, edit, remove, logs, terminal }: {
   items: DockerContainer[];
   busy: boolean;
   action: (id: string, operation: 'start' | 'stop' | 'restart') => void;
+  edit: (container: DockerContainer) => void;
   remove: (target: Removal) => void;
   terminal: (container: DockerContainer) => void;
   logs: (container: DockerContainer) => void;
@@ -242,6 +243,7 @@ function ContainerTable({ items, busy, action, remove, logs, terminal }: {
                   {running && <IconButton icon={Square} title="停止" disabled={busy} onClick={() => action(c.id, 'stop')} />}
                   {stopped && <IconButton icon={Play} title="启动" tone="brand" disabled={busy} onClick={() => action(c.id, 'start')} />}
                   <IconButton icon={RotateCw} title="重启" disabled={busy || !running} onClick={() => action(c.id, 'restart')} />
+                  <IconButton icon={Edit2} title="编辑并重建" disabled={busy} onClick={() => edit(c)} />
                   <IconButton icon={FileText} title="查看日志" onClick={() => logs(c)} />
                   <IconButton icon={Trash2} title="删除容器" tone="danger" disabled={busy}
                     onClick={() => remove({ kind: 'container', id: c.id, name: c.name })} />
@@ -303,6 +305,7 @@ export function DockerPage() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<DockerContainer>();
   const [terminal, setTerminal] = useState<DockerContainer>();
   const [logs, setLogs] = useState<DockerContainer>();
   const [target, setTarget] = useState<Removal>();
@@ -453,15 +456,20 @@ export function DockerPage() {
               <EmptyState icon={showContainers ? Box : Boxes}
                 title={query || (showContainers && filter !== 'all') ? '没有匹配的结果' : showContainers ? '暂无容器' : '暂无本地镜像'} />
             ) : showContainers ? (
-              <ContainerTable items={filteredContainers!} busy={busy} logs={setLogs} terminal={setTerminal} remove={setTarget}
+              <ContainerTable items={filteredContainers!} busy={busy} edit={setEditing} logs={setLogs} terminal={setTerminal} remove={setTarget}
                 action={(id, op) => run(() => api.dockerAction(id, op), { start: '容器已启动', stop: '容器已停止', restart: '容器已重启' }[op])} />
             ) : <ImageTable items={filteredImages!} busy={busy} remove={setTarget} />}
           </Card>
         </>}
       </div>
-      {creating && <CreateContainerModal close={() => setCreating(false)} created={() => {
+      {creating && <CreateContainerModal close={() => setCreating(false)} saved={() => {
         setCreating(false);
         showToast('success', '容器已创建并启动');
+        refresh();
+      }} />}
+      {editing && <CreateContainerModal container={editing} close={() => setEditing(undefined)} saved={() => {
+        setEditing(undefined);
+        showToast('success', '容器已更新并重建');
         refresh();
       }} />}
       {terminal && <Modal open wide title={`容器终端 · ${terminal.name}`} onClose={() => setTerminal(undefined)}>

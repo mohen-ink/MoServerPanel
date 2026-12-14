@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Copy,
   Edit2,
@@ -9,9 +11,12 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import { Certificate, DNSAccount, formatDate } from '../api/client';
+import { Certificate, DNSAccount, Job, formatDate } from '../api/client';
+import { LogView } from '../components/LogView';
 import { useNode } from '../contexts/NodeContext';
+import { useJob } from '../hooks/useJob';
 import {
   Alert,
   Badge,
@@ -76,6 +81,153 @@ const emptyDnsForm = {
   remark: '',
 };
 
+const CERT_JOB_DISMISSED_KEY = 'msp_dismissed_cert_jobs';
+const CERT_JOB_LABELS: Record<Job['state'], string> = {
+  running: '执行中',
+  succeeded: '已完成',
+  failed: '失败',
+  canceled: '已取消',
+};
+
+function readDismissedJobs(): Set<string> {
+  try {
+    const raw = sessionStorage.getItem(CERT_JOB_DISMISSED_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDismissedJob(id: string) {
+  try {
+    const set = readDismissedJobs();
+    set.add(id);
+    sessionStorage.setItem(CERT_JOB_DISMISSED_KEY, JSON.stringify(Array.from(set).slice(-50)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function certTaskTitle(job: Job): string {
+  const action = job.kind === 'cert.renew' ? '续期证书' : '申请证书';
+  const target =
+    job.message ||
+    (job.resource?.startsWith('cert:issue:') ? job.resource.slice('cert:issue:'.length) : '') ||
+    (job.resource?.startsWith('cert:renew:') ? job.resource.slice('cert:renew:'.length) : '');
+  return target ? `${action} · ${target}` : action;
+}
+
+const CertTaskCard: React.FC<{
+  task: Job;
+  onStateChange: (job: Job) => void;
+  onFinished: (job: Job) => void;
+  onDismiss: (id: string) => void;
+}> = ({ task, onStateChange, onFinished, onDismiss }) => {
+  const { api } = useNode();
+  const [expanded, setExpanded] = useState(true);
+  const wasRunning = useRef(task.state === 'running');
+
+  const handleDone = useCallback(
+    (finalJob: Job) => {
+      onStateChange(finalJob);
+      if (wasRunning.current) {
+        wasRunning.current = false;
+        onFinished(finalJob);
+      }
+    },
+    [onFinished, onStateChange]
+  );
+
+  const { job, logs, error, unavailable } = useJob(api, task.id, handleDone);
+  const current = job ?? task;
+
+  useEffect(() => {
+    if (job) {
+      if (job.state === 'running') wasRunning.current = true;
+      onStateChange(job);
+    }
+  }, [job, onStateChange]);
+
+  const running = current.state === 'running' && !unavailable;
+  const pct =
+    typeof current.progress === 'number'
+      ? Math.max(0, Math.min(100, Math.round(current.progress)))
+      : current.state === 'succeeded'
+        ? 100
+        : running
+          ? 15
+          : 0;
+  const tone =
+    current.state === 'succeeded'
+      ? 'success'
+      : current.state === 'failed'
+        ? 'danger'
+        : current.state === 'running'
+          ? 'brand'
+          : 'neutral';
+
+  return (
+    <Card className="p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <RefreshCw
+            className={cn('w-4 h-4 shrink-0 text-brand', running && 'animate-spin')}
+          />
+          <span className="font-medium text-sm text-fg truncate">{certTaskTitle(current)}</span>
+          <Badge tone={tone}>{unavailable ? '任务不可用' : CERT_JOB_LABELS[current.state]}</Badge>
+          {current.stage && (
+            <span className="text-xs text-fg-2 truncate max-w-xs">{current.stage}</span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs font-mono tabular-nums text-fg-2">{pct}%</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={expanded ? ChevronUp : ChevronDown}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? '收起日志' : '展开日志'}
+          </Button>
+          {!running && (
+            <IconButton
+              icon={X}
+              size="sm"
+              title="关闭进度卡片"
+              onClick={() => onDismiss(task.id)}
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="h-1.5 w-full rounded-full bg-surface-2 overflow-hidden">
+        <div
+          className={cn(
+            'h-full rounded-full transition-all duration-300',
+            current.state === 'failed'
+              ? 'bg-danger'
+              : current.state === 'succeeded'
+                ? 'bg-success'
+                : 'bg-brand'
+          )}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+
+      {(error || current.error) && <Alert tone="danger">{error || current.error}</Alert>}
+
+      {expanded && (
+        <LogView
+          text={logs.map((l) => l.text).join('\n')}
+          placeholder={running ? '正在等待 Let’s Encrypt / DNS 验证输出…' : '暂无日志输出'}
+        />
+      )}
+    </Card>
+  );
+};
+
 export const CertsPage: React.FC = () => {
   const { api } = useNode();
   const { showToast } = useToast();
@@ -91,8 +243,8 @@ export const CertsPage: React.FC = () => {
   const [dnsModalOpen, setDnsModalOpen] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
-  const [renewingId, setRenewingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [certTasks, setCertTasks] = useState<Job[]>([]);
 
   // If user clicks "+ 新建 DNS 账号" from inside ACME or Edit Cert modal, return after saving/closing
   const [returnTarget, setReturnTarget] = useState<'acme' | 'editCert' | null>(null);
@@ -120,7 +272,7 @@ export const CertsPage: React.FC = () => {
   const [editingDnsId, setEditingDnsId] = useState<string | null>(null);
   const [dnsForm, setDnsForm] = useState({ ...emptyDnsForm });
 
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     try {
       const [certRes, dnsRes] = await Promise.all([api.listCerts(), api.listDNSAccounts()]);
       setCerts(certRes.items || []);
@@ -128,10 +280,67 @@ export const CertsPage: React.FC = () => {
     } catch (err: any) {
       showToast('error', err.message);
     }
-  };
+  }, [api, showToast]);
+
+  const restoreCertJobs = useCallback(async () => {
+    try {
+      const res = await api.jobs();
+      const dismissed = readDismissedJobs();
+      const now = Date.now();
+      const relevant = (res.items || []).filter((j) => {
+        if (j.kind !== 'cert.issue' && j.kind !== 'cert.renew') return false;
+        if (j.state === 'running') return true;
+        if (dismissed.has(j.id)) return false;
+        const finishedAt = j.finishedAt ? new Date(j.finishedAt).getTime() : 0;
+        return finishedAt > 0 && now - finishedAt < 10 * 60 * 1000;
+      });
+      setCertTasks(relevant);
+    } catch {
+      // Ignore if remote agent is older and lacks /api/jobs
+    }
+  }, [api]);
 
   useEffect(() => {
     loadAll();
+    restoreCertJobs();
+  }, [loadAll, restoreCertJobs]);
+
+  const activeRenewIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of certTasks) {
+      if (t.kind === 'cert.renew' && t.state === 'running' && t.resource?.startsWith('cert:renew:')) {
+        set.add(t.resource.slice('cert:renew:'.length));
+      }
+    }
+    return set;
+  }, [certTasks]);
+
+  const upsertCertTask = useCallback((next: Job) => {
+    setCertTasks((prev) => {
+      const idx = prev.findIndex((j) => j.id === next.id);
+      if (idx === -1) return [next, ...prev];
+      const copy = [...prev];
+      copy[idx] = next;
+      return copy;
+    });
+  }, []);
+
+  const handleCertTaskFinished = useCallback(
+    (done: Job) => {
+      loadAll();
+      const label = certTaskTitle(done);
+      if (done.state === 'succeeded') {
+        showToast('success', `${label} 已完成`);
+      } else if (done.state === 'failed') {
+        showToast('error', `${label} 失败: ${done.error || '请查看日志'}`);
+      }
+    },
+    [loadAll, showToast]
+  );
+
+  const dismissCertTask = useCallback((id: string) => {
+    saveDismissedJob(id);
+    setCertTasks((prev) => prev.filter((j) => j.id !== id));
   }, []);
 
   const certCountByDns = useMemo(() => {
@@ -246,7 +455,7 @@ export const CertsPage: React.FC = () => {
 
     setSubmitting(true);
     try {
-      await api.issueACMECert({
+      const { job } = await api.issueACMECertAsync({
         name: acmeForm.name.trim(),
         domains: acmeForm.domainsText
           .split(/[\s,]+/)
@@ -258,9 +467,10 @@ export const CertsPage: React.FC = () => {
         autoRenew: acmeForm.autoRenew,
         staging: acmeForm.staging,
       });
-      showToast('success', 'Let’s Encrypt 证书申请成功！');
+      upsertCertTask(job);
+      setSubTab('certs');
+      showToast('info', '已启动证书申请任务，正在实时追踪进度（刷新页面不丢失）');
       setAcmeOpen(false);
-      loadAll();
     } catch (err: any) {
       showToast('error', err.message);
     } finally {
@@ -328,15 +538,12 @@ export const CertsPage: React.FC = () => {
   };
 
   const handleRenew = async (c: Certificate) => {
-    setRenewingId(c.id);
     try {
-      await api.renewCert(c.id);
-      showToast('success', `证书「${c.name}」续期成功并已重载 Nginx`);
-      loadAll();
+      const { job } = await api.renewCertAsync(c.id);
+      upsertCertTask(job);
+      showToast('info', `已启动「${c.name}」续期任务，可在上方查看实时进度`);
     } catch (err: any) {
       showToast('error', err.message);
-    } finally {
-      setRenewingId(null);
     }
   };
 
@@ -470,6 +677,20 @@ export const CertsPage: React.FC = () => {
           ]}
         />
 
+        {certTasks.length > 0 && (
+          <div className="space-y-3">
+            {certTasks.map((task) => (
+              <CertTaskCard
+                key={task.id}
+                task={task}
+                onStateChange={upsertCertTask}
+                onFinished={handleCertTaskFinished}
+                onDismiss={dismissCertTask}
+              />
+            ))}
+          </div>
+        )}
+
         {/* Tab 1: SSL Certificates */}
         {subTab === 'certs' && (
           <Card noPadding>
@@ -588,16 +809,16 @@ export const CertsPage: React.FC = () => {
                               <Button
                                 size="sm"
                                 variant="secondary"
-                                disabled={renewingId === c.id}
+                                disabled={activeRenewIds.has(c.id)}
                                 onClick={() => handleRenew(c)}
                               >
                                 <RefreshCw
                                   className={cn(
                                     'w-3.5 h-3.5',
-                                    renewingId === c.id && 'animate-spin'
+                                    activeRenewIds.has(c.id) && 'animate-spin'
                                   )}
                                 />
-                                续期
+                                {activeRenewIds.has(c.id) ? '续期中' : '续期'}
                               </Button>
                             )}
                             <IconButton

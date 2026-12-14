@@ -134,10 +134,57 @@ func TestBuildContainerCreateBody(t *testing.T) {
 		{Image: "app", RestartPolicy: "sometimes"}, {Image: "app", Env: []string{"NO_VALUE"}},
 		{Image: "app", Env: []string{"=no-key"}}, {Image: "app", Ports: []PortMapping{{}}},
 		{Image: "app", Ports: []PortMapping{{"abc", 1, 2, "tcp"}}}, {Image: "app", Ports: []PortMapping{{"", 1, 2, "http"}}},
-		{Image: "app", Volumes: []VolumeMount{{"rel", "/data", false}}}, {Image: "app", Volumes: []VolumeMount{{"/src", "rel", false}}},
+		{Image: "app", Volumes: []VolumeMount{{"./rel", "/data", false}}}, {Image: "app", Volumes: []VolumeMount{{"a/b", "/data", false}}}, {Image: "app", Volumes: []VolumeMount{{"/src", "rel", false}}},
 	} {
 		if _, err := BuildContainerCreateBody(bad); err == nil {
 			t.Errorf("accepted %+v", bad)
 		}
+	}
+	if _, err := BuildContainerCreateBody(CreateContainerRequest{
+		Image:   "mysql:8",
+		Volumes: []VolumeMount{{HostPath: "mysql_data", ContainerPath: "/var/lib/mysql"}},
+	}); err != nil {
+		t.Fatalf("expected named volume to be accepted: %v", err)
+	}
+}
+
+func TestParseContainerInspect(t *testing.T) {
+	raw := `{
+		"Id": "` + strings.Repeat("a", 64) + `",
+		"Name": "/demo-web",
+		"State": {"Running": true},
+		"Config": {
+			"Image": "nginx:alpine",
+			"Env": ["TZ=Asia/Shanghai"],
+			"Cmd": ["nginx", "-g", "daemon off;"],
+			"User": "0:0",
+			"WorkingDir": "/app",
+			"Labels": {"com.docker.compose.project": "webstack"}
+		},
+		"HostConfig": {
+			"Binds": ["/srv/html:/usr/share/nginx/html:ro", "cache_vol:/var/cache/nginx"],
+			"NetworkMode": "1panel-network",
+			"RestartPolicy": {"Name": "always"},
+			"PortBindings": {
+				"80/tcp": [{"HostIp": "", "HostPort": "8080"}],
+				"443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8443"}]
+			}
+		}
+	}`
+	cfg, meta, err := ParseContainerInspect([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Name != "demo-web" || cfg.Image != "nginx:alpine" || !cfg.Running || cfg.Network != "1panel-network" || cfg.RestartPolicy != "always" || cfg.ComposeProject != "webstack" {
+		t.Fatalf("unexpected cfg: %+v", cfg)
+	}
+	if len(cfg.Ports) != 2 || cfg.Ports[0].HostIP != "127.0.0.1" || cfg.Ports[1].HostIP != "0.0.0.0" {
+		t.Fatalf("unexpected ports: %+v", cfg.Ports)
+	}
+	if len(cfg.Volumes) != 2 || !cfg.Volumes[0].ReadOnly || cfg.Volumes[1].HostPath != "cache_vol" {
+		t.Fatalf("unexpected volumes: %+v", cfg.Volumes)
+	}
+	if meta.User != "0:0" || meta.WorkingDir != "/app" || meta.Labels["com.docker.compose.project"] != "webstack" {
+		t.Fatalf("unexpected meta: %+v", meta)
 	}
 }

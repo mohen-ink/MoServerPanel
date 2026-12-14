@@ -199,7 +199,15 @@ func modifyIPTables(ctx context.Context, rule config.FirewallRule, add bool) (er
 					if (check == nil) == add {
 						continue
 					}
-					if _, err = tool(ctx, name, command(verb)...); err != nil {
+					applyArgs := command(verb)
+					if add && rule.Action == "Allow" {
+						if dump, dumpErr := tool(ctx, name, "-w", "2", "-S", "INPUT"); dumpErr == nil {
+							if pos := iptablesAllowInsertIndex(dump); pos > 0 {
+								applyArgs = append([]string{"-w", "2", "-I", "INPUT", strconv.Itoa(pos)}, args[1:]...)
+							}
+						}
+					}
+					if _, err = tool(ctx, name, applyArgs...); err != nil {
 						return err
 					}
 					done = append(done, operation{name, command(undo)})

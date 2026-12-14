@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, Ban, CheckCircle2, Clock, Download, Infinity as InfinityIcon, Play, Plus, RefreshCw,
   Save, Search, Shield, ShieldAlert, ShieldCheck, Sliders, Terminal, Trash2, Unlock, UserCheck, Users,
@@ -6,6 +6,7 @@ import {
 import {
   BanEntry, Fail2BanBanRecord, Fail2BanPolicy, Fail2BanStatus, formatDate, SecurityEvent, SecurityStats,
 } from '../api/client';
+import { Pagination } from '../components/Pagination';
 import { useNode } from '../contexts/NodeContext';
 import {
   Alert, Badge, Button, Card, cn, EmptyState, Field, IconButton, Input, Loading, Modal, ModalFooter,
@@ -240,14 +241,28 @@ function BanList({ status, bans, busy, onBan, onWhitelist, onUnban, onUnbanAll }
 }) {
   const [search, setSearch] = useState('');
   const [module, setModule] = useState('');
-  const modules = new Set(['ssh', 'panel', ...status.jails.map(moduleKey)]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const modules = useMemo(() => new Set(['ssh', 'panel', ...status.jails.map(moduleKey)]), [status.jails]);
   const query = search.trim().toLowerCase();
-  const filtered = bans.filter(({ ip, source, username }) => {
+  const filtered = useMemo(() => bans.filter(({ ip, source, username }) => {
     const key = moduleKey(source);
     if (module && key !== module) return false;
+    if (!query) return true;
     return [ip, username, source, key === 'panel' ? 'Web 面板' : key]
       .some(value => value?.toLowerCase().includes(query));
-  });
+  }), [bans, module, query]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = useMemo(
+    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filtered, safePage, pageSize]
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [query, module, pageSize]);
 
   return (
     <>
@@ -289,7 +304,7 @@ function BanList({ status, bans, busy, onBan, onWhitelist, onUnban, onUnbanAll }
               </tr>
             </THead>
             <TBody>
-              {filtered.map(b => (
+              {pageItems.map(b => (
                 <Tr key={b.id || `${b.source}-${b.ip}`}>
                   <Td>
                     <div className="font-mono text-[13px] font-semibold text-danger-fg">{b.ip}</div>
@@ -330,6 +345,15 @@ function BanList({ status, bans, busy, onBan, onWhitelist, onUnban, onUnbanAll }
             </TBody>
           </Table>
         )}
+        {filtered.length > 0 && (
+          <Pagination
+            total={filtered.length}
+            page={safePage}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
+        )}
       </Card>
     </>
   );
@@ -344,12 +368,23 @@ function AttackLog({ events, stats, bans, onBan }: {
   const [search, setSearch] = useState('');
   const [module, setModule] = useState('');
   const [action, setAction] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const query = search.trim().toLowerCase();
-  const filtered = events.filter(ev =>
+  const filtered = useMemo(() => events.filter(ev =>
     (!module || moduleKey(ev.namespace) === module) && (!action || ev.action === action) &&
-    [ev.ip, ev.username, ev.detail].some(value => value?.toLowerCase().includes(query))
+    (!query || [ev.ip, ev.username, ev.detail].some(value => value?.toLowerCase().includes(query)))
+  ), [events, module, action, query]);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = useMemo(
+    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filtered, safePage, pageSize]
   );
-  const bannedIps = new Set(bans.map(b => b.ip));
+  useEffect(() => {
+    setPage(1);
+  }, [query, module, action, pageSize]);
+  const bannedIps = useMemo(() => new Set(bans.map(b => b.ip)), [bans]);
   const maxTrendCount = Math.max(1, ...(stats?.hourlyTrend || []).map(t => t.count));
   const maxUserCount = Math.max(1, ...(stats?.topUsernames || []).map(u => u.count));
 
@@ -491,7 +526,7 @@ function AttackLog({ events, stats, bans, onBan }: {
                 </tr>
               </THead>
               <TBody>
-                {filtered.map(ev => {
+                {pageItems.map(ev => {
                   const meta = actions[ev.action];
                   return (
                     <Tr key={ev.id}>
@@ -513,6 +548,15 @@ function AttackLog({ events, stats, bans, onBan }: {
                 })}
               </TBody>
             </Table>
+          )}
+          {filtered.length > 0 && (
+            <Pagination
+              total={filtered.length}
+              page={safePage}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+            />
           )}
         </Card>
       </div>
@@ -689,7 +733,7 @@ function Fail2BanPanel() {
     }
   };
 
-  const mergedBans = status ? mergeBans(status, bans, events) : [];
+  const mergedBans = useMemo(() => (status ? mergeBans(status, bans, events) : []), [status, bans, events]);
   const ssh = whitelistTargets(status?.sshPolicy.ignore ?? '');
   const panel = whitelistTargets(status?.policy.ignore ?? '');
   const whitelistItems = Array.from(new Set([...ssh, ...panel]), target => ({
