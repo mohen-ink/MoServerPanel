@@ -4,7 +4,8 @@ import {
   Save, Search, Shield, ShieldAlert, ShieldCheck, Sliders, Terminal, Trash2, Unlock, UserCheck, Users,
 } from 'lucide-react';
 import {
-  BanEntry, Fail2BanBanRecord, Fail2BanPolicy, Fail2BanStatus, formatDate, SecurityEvent, SecurityStats,
+  ApiError, BanEntry, Fail2BanBanPageItem, Fail2BanBanRecord, Fail2BanPolicy, Fail2BanStatus,
+  formatDate, PaginatedFail2BanBans, SecurityEvent, SecurityStats,
 } from '../api/client';
 import { Pagination } from '../components/Pagination';
 import { useNode } from '../contexts/NodeContext';
@@ -142,18 +143,19 @@ function Protection({ initial, busy, save }: {
   );
 }
 
-function Overview({ status, stats, bans }: {
+function Overview({ status, stats, totalBans, permanentBans }: {
   status: Fail2BanStatus;
   stats?: SecurityStats;
-  bans: BanRow[];
+  totalBans: number;
+  permanentBans: number;
 }) {
   const { jails, jailItems, sshPolicy, policy } = status;
-  const activeBans = jailItems.reduce((n, jail) =>
-    n + (jail.currentlyBanned ?? jail.bans?.length ?? jail.bannedIps.length), 0)
-    + bans.filter(b => !b.firewallOn).length;
+  const activeBans = Math.max(
+    totalBans,
+    jailItems.reduce((n, jail) => n + (jail.currentlyBanned ?? jail.bans?.length ?? jail.bannedIps.length), 0)
+  );
   const totalFailed = jailItems.reduce((n, jail) => n + (jail.totalFailed ?? 0), 0);
   const currentlyFailed = jailItems.reduce((n, jail) => n + (jail.currentlyFailed ?? 0), 0);
-  const permanentBans = bans.filter(b => b.permanent).length;
   const activeModulesCount = [sshPolicy, policy].filter(p => p.enabled).length;
   const metrics = [
     {
@@ -230,39 +232,46 @@ function mergeBans(status: Fail2BanStatus, bans: BanEntry[], events: SecurityEve
   ];
 }
 
-function BanList({ status, bans, busy, onBan, onWhitelist, onUnban, onUnbanAll }: {
+function BanList({
+  status,
+  items,
+  total,
+  totalBans,
+  page,
+  pageSize,
+  search,
+  module,
+  loadingPage,
+  busy,
+  onSearchChange,
+  onModuleChange,
+  onPageChange,
+  onPageSizeChange,
+  onBan,
+  onWhitelist,
+  onUnban,
+  onUnbanAll,
+}: {
   status: Fail2BanStatus;
-  bans: BanRow[];
+  items: BanRow[];
+  total: number;
+  totalBans: number;
+  page: number;
+  pageSize: number;
+  search: string;
+  module: string;
+  loadingPage: boolean;
   busy: boolean;
+  onSearchChange: (v: string) => void;
+  onModuleChange: (v: string) => void;
+  onPageChange: (p: number) => void;
+  onPageSizeChange: (s: number) => void;
   onBan: () => void;
   onWhitelist: (ip: string) => void;
   onUnban: (ban: BanRow) => void;
   onUnbanAll: () => void;
 }) {
-  const [search, setSearch] = useState('');
-  const [module, setModule] = useState('');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
   const modules = useMemo(() => new Set(['ssh', 'panel', ...status.jails.map(moduleKey)]), [status.jails]);
-  const query = search.trim().toLowerCase();
-  const filtered = useMemo(() => bans.filter(({ ip, source, username }) => {
-    const key = moduleKey(source);
-    if (module && key !== module) return false;
-    if (!query) return true;
-    return [ip, username, source, key === 'panel' ? 'Web 面板' : key]
-      .some(value => value?.toLowerCase().includes(query));
-  }), [bans, module, query]);
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pageItems = useMemo(
-    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [filtered, safePage, pageSize]
-  );
-
-  useEffect(() => {
-    setPage(1);
-  }, [query, module, pageSize]);
 
   return (
     <>
@@ -270,29 +279,31 @@ function BanList({ status, bans, busy, onBan, onWhitelist, onUnban, onUnbanAll }
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="w-64">
-              <Input size="sm" icon={Search} value={search} onChange={e => setSearch(e.target.value)}
+              <Input size="sm" icon={Search} value={search} onChange={e => onSearchChange(e.target.value)}
                 placeholder="搜索 IP、用户名或来源..." />
             </div>
-            <Select size="sm" wrapperClassName="w-36" value={module} onChange={e => setModule(e.target.value)}>
+            <Select size="sm" wrapperClassName="w-36" value={module} onChange={e => onModuleChange(e.target.value)}>
               <option value="">全部模块</option>
               {Array.from(modules, key => (
                 <option key={key} value={key}>{key === 'ssh' ? 'SSH' : key === 'panel' ? 'Web 面板' : key}</option>
               ))}
             </Select>
           </div>
-          {bans.length > 0 && (
+          {totalBans > 0 && (
             <Button size="sm" variant="danger-outline" icon={Trash2} disabled={busy} onClick={onUnbanAll}>
-              全部解封 ({bans.length})
+              全部解封 ({totalBans})
             </Button>
           )}
         </div>
       )}
       <Card noPadding title={status.active ? undefined : '封禁记录'}>
-        {!filtered.length ? (
+        {loadingPage && !items.length ? (
+          <Loading text="正在加载封禁记录..." />
+        ) : !items.length ? (
           <EmptyState icon={ShieldCheck}
-            title={bans.length ? '没有匹配的封禁记录' : '当前没有生效中的封禁 IP'}
-            description={bans.length ? '尝试清空搜索关键词或筛选条件。' : 'SSH 或面板登录失败达到阈值后，将在此显示封禁记录。'}
-            action={!bans.length && status.jails.length > 0 && (
+            title={totalBans ? '没有匹配的封禁记录' : '当前没有生效中的封禁 IP'}
+            description={totalBans ? '尝试清空搜索关键词或筛选条件。' : 'SSH 或面板登录失败达到阈值后，将在此显示封禁记录。'}
+            action={!totalBans && status.jails.length > 0 && (
               <Button variant="primary" icon={Ban} onClick={onBan}>手动封禁 IP</Button>
             )} />
         ) : (
@@ -304,7 +315,7 @@ function BanList({ status, bans, busy, onBan, onWhitelist, onUnban, onUnbanAll }
               </tr>
             </THead>
             <TBody>
-              {pageItems.map(b => (
+              {items.map(b => (
                 <Tr key={b.id || `${b.source}-${b.ip}`}>
                   <Td>
                     <div className="font-mono text-[13px] font-semibold text-danger-fg">{b.ip}</div>
@@ -345,13 +356,13 @@ function BanList({ status, bans, busy, onBan, onWhitelist, onUnban, onUnbanAll }
             </TBody>
           </Table>
         )}
-        {filtered.length > 0 && (
+        {total > 0 && (
           <Pagination
-            total={filtered.length}
-            page={safePage}
+            total={total}
+            page={page}
             pageSize={pageSize}
-            onPageChange={setPage}
-            onPageSizeChange={setPageSize}
+            onPageChange={onPageChange}
+            onPageSizeChange={onPageSizeChange}
           />
         )}
       </Card>
@@ -661,6 +672,14 @@ function Fail2BanPanel() {
   const [tab, setTab] = useState('bans');
   const [status, setStatus] = useState<Fail2BanStatus>();
   const [bans, setBans] = useState<BanEntry[]>([]);
+  const [serverPage, setServerPage] = useState<PaginatedFail2BanBans | null>(null);
+  const [serverPaginated, setServerPaginated] = useState(true);
+  const [banSearch, setBanSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [banModule, setBanModule] = useState('');
+  const [banPage, setBanPage] = useState(1);
+  const [banPageSize, setBanPageSize] = useState(20);
+  const [loadingPage, setLoadingPage] = useState(false);
   const [events, setEvents] = useState<SecurityEvent[]>([]);
   const [stats, setStats] = useState<SecurityStats>();
   const [error, setError] = useState('');
@@ -672,36 +691,105 @@ function Fail2BanPanel() {
   const busy = loading || submitting;
   const canPoll = !!status && !busy;
   const generation = useRef(0);
+  const banReqSeq = useRef(0);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(banSearch.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [banSearch]);
+
+  useEffect(() => {
+    setBanPage(1);
+  }, [debouncedSearch, banModule, banPageSize]);
+
+  const fetchServerBans = useCallback(async (page: number, pageSize: number, search: string, module: string, silent = false) => {
+    const seq = ++banReqSeq.current;
+    if (!silent) setLoadingPage(true);
+    try {
+      const res = await api.fail2banBans({ page, pageSize, search, module });
+      if (seq !== banReqSeq.current) return true;
+      setServerPage(res);
+      setServerPaginated(true);
+      return true;
+    } catch (err) {
+      if (seq !== banReqSeq.current) return true;
+      if (err instanceof ApiError && err.status === 404) {
+        setServerPaginated(false);
+        setServerPage(null);
+        return false;
+      }
+      if (!silent) showToast('error', (err as Error).message);
+      return true;
+    } finally {
+      if (!silent && seq === banReqSeq.current) setLoadingPage(false);
+    }
+  }, [api, showToast]);
+
+  const refreshEvents = useCallback(async (seq: number, silent: boolean) => {
+    try {
+      const log = await api.fail2banEvents(250);
+      if (seq !== generation.current) return;
+      setEvents(log?.items ?? []);
+      setStats(log?.stats);
+    } catch {
+      if (!silent && seq === generation.current) {
+        // Keep existing stats if background events fetch fails transiently
+      }
+    }
+  }, [api]);
 
   const refresh = useCallback(async (silent = false, includeEvents = true) => {
     const seq = ++generation.current;
     if (!silent) setLoading(true);
     try {
-      const [result, local, log] = await Promise.all([
-        api.fail2banStatus(),
-        api.listBans('panel'),
-        includeEvents ? api.fail2banEvents(250).catch(() => null) : undefined,
-      ]);
-      if (seq !== generation.current) return;
-      setStatus(result);
-      setBans(local.items ?? []);
-      if (log !== undefined && (!silent || log)) {
-        setEvents(log?.items ?? []);
-        setStats(log?.stats);
+      if (serverPaginated) {
+        const [result, ok] = await Promise.all([
+          api.fail2banStatus(true),
+          fetchServerBans(banPage, banPageSize, debouncedSearch, banModule, true),
+        ]);
+        if (seq !== generation.current) return;
+        if (!ok) {
+          // Remote node is an older agent without /bans pagination: fallback cleanly
+          const [full, local] = await Promise.all([api.fail2banStatus(false), api.listBans('panel')]);
+          if (seq !== generation.current) return;
+          setStatus(full);
+          setBans(local.items ?? []);
+        } else {
+          setStatus(result);
+        }
+        if (!result.active) setModal(undefined);
+        setError('');
+      } else {
+        const [result, local] = await Promise.all([
+          api.fail2banStatus(false),
+          api.listBans('panel'),
+        ]);
+        if (seq !== generation.current) return;
+        setStatus(result);
+        setBans(local.items ?? []);
+        if (!result.active) setModal(undefined);
+        setError('');
       }
-      if (!result.active) setModal(undefined);
-      setError('');
+      if (includeEvents) {
+        // Load events asynchronously in the background so first screen renders immediately
+        void refreshEvents(seq, silent);
+      }
     } catch (err) {
       if (!silent && seq === generation.current) setError((err as Error).message);
     } finally {
       if (!silent && seq === generation.current) setLoading(false);
     }
+  }, [api, serverPaginated, fetchServerBans, banPage, banPageSize, debouncedSearch, banModule, refreshEvents]);
+
+  useEffect(() => {
+    void refresh(false, true);
+    return () => { generation.current++; };
   }, [api]);
 
   useEffect(() => {
-    void refresh();
-    return () => { generation.current++; };
-  }, [refresh]);
+    if (!status || !serverPaginated) return;
+    void fetchServerBans(banPage, banPageSize, debouncedSearch, banModule, false);
+  }, [banPage, banPageSize, debouncedSearch, banModule, serverPaginated, fetchServerBans]);
 
   useEffect(() => {
     if (!canPoll) return;
@@ -709,7 +797,6 @@ function Fail2BanPanel() {
     const timer = window.setInterval(async () => {
       if (pending) return;
       pending = true;
-      // 只在查看日志时轮询 journal，其他分区仅更新状态和封禁。
       await refresh(true, tab === 'events');
       pending = false;
     }, 15000);
@@ -733,7 +820,47 @@ function Fail2BanPanel() {
     }
   };
 
-  const mergedBans = useMemo(() => (status ? mergeBans(status, bans, events) : []), [status, bans, events]);
+  const legacyBans = useMemo(() => (status && !serverPaginated ? mergeBans(status, bans, events) : []), [status, serverPaginated, bans, events]);
+  const legacyFiltered = useMemo(() => {
+    if (serverPaginated) return [];
+    const q = debouncedSearch.toLowerCase();
+    return legacyBans.filter(({ ip, source, username }) => {
+      const key = moduleKey(source);
+      if (banModule && key !== banModule) return false;
+      if (!q) return true;
+      return [ip, username, source, key === 'panel' ? 'Web 面板' : key].some(v => v?.toLowerCase().includes(q));
+    });
+  }, [serverPaginated, legacyBans, banModule, debouncedSearch]);
+
+  const eventUsernames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ev of events) {
+      if (ev.username && !map.has(ev.ip)) map.set(ev.ip, ev.username);
+    }
+    return map;
+  }, [events]);
+
+  const currentBanItems: BanRow[] = useMemo(() => {
+    if (serverPaginated && serverPage) {
+      return (serverPage.items || []).map((b: Fail2BanBanPageItem) => ({
+        ...b,
+        username: b.username || eventUsernames.get(b.ip),
+      }));
+    }
+    const safeP = Math.min(banPage, Math.max(1, Math.ceil(legacyFiltered.length / banPageSize)));
+    return legacyFiltered.slice((safeP - 1) * banPageSize, safeP * banPageSize);
+  }, [serverPaginated, serverPage, eventUsernames, legacyFiltered, banPage, banPageSize]);
+
+  const filteredTotal = serverPaginated ? (serverPage?.total ?? 0) : legacyFiltered.length;
+  const totalBansCount = serverPaginated
+    ? (serverPage?.totalBans ?? status?.jailItems.reduce((n, j) => n + j.currentlyBanned, 0) ?? 0)
+    : legacyBans.length;
+  const permanentBansCount = serverPaginated
+    ? (serverPage?.permanentBans ?? status?.jailItems.reduce((n, j) => n + (j.permanentBanned ?? 0), 0) ?? 0)
+    : legacyBans.filter(b => b.permanent).length;
+  const effectiveBanPage = serverPaginated
+    ? (serverPage?.page ?? banPage)
+    : Math.min(banPage, Math.max(1, Math.ceil(legacyFiltered.length / banPageSize)));
   const ssh = whitelistTargets(status?.sshPolicy.ignore ?? '');
   const panel = whitelistTargets(status?.policy.ignore ?? '');
   const whitelistItems = Array.from(new Set([...ssh, ...panel]), target => ({
@@ -790,7 +917,7 @@ function Fail2BanPanel() {
   const unbanAll = async () => {
     const ok = await confirmDialog({
       title: '清空全部封禁记录',
-      description: `确认解除全部 ${mergedBans.length} 条封禁记录？这会同时清除所有 Jail 和面板限流封禁。`,
+      description: `确认解除全部 ${totalBansCount} 条封禁记录？这会同时清除所有 Jail 和面板限流封禁。`,
       confirmText: '全部解封',
       danger: true,
     });
@@ -857,21 +984,40 @@ function Fail2BanPanel() {
         {status?.active && (
           <>
             {status.error && <Alert tone="warning" title="读取失败">{status.error}</Alert>}
-            <Overview status={status} stats={stats} bans={mergedBans} />
+            <Overview status={status} stats={stats} totalBans={totalBansCount} permanentBans={permanentBansCount} />
             <Tabs value={tab} onChange={setTab} items={[
-              { key: 'bans', label: '封禁与黑名单', icon: Ban, count: mergedBans.length },
+              { key: 'bans', label: '封禁与黑名单', icon: Ban, count: totalBansCount },
               { key: 'events', label: '攻击日志与统计', icon: Activity, count: events.length },
               { key: 'whitelist', label: '白名单管理', icon: UserCheck, count: whitelistItems.length },
               { key: 'policy', label: '防护策略', icon: Sliders },
             ]} />
           </>
         )}
-        {status && (status.active ? tab === 'bans' : bans.length > 0) && (
-          <BanList key={String(status.active)} status={status} bans={mergedBans} busy={busy}
-            onBan={openBan} onWhitelist={addWhitelist} onUnban={unban} onUnbanAll={unbanAll} />
+        {status && (status.active ? tab === 'bans' : totalBansCount > 0) && (
+          <BanList
+            key={String(status.active)}
+            status={status}
+            items={currentBanItems}
+            total={filteredTotal}
+            totalBans={totalBansCount}
+            page={effectiveBanPage}
+            pageSize={banPageSize}
+            search={banSearch}
+            module={banModule}
+            loadingPage={loadingPage}
+            busy={busy}
+            onSearchChange={setBanSearch}
+            onModuleChange={setBanModule}
+            onPageChange={setBanPage}
+            onPageSizeChange={setBanPageSize}
+            onBan={openBan}
+            onWhitelist={addWhitelist}
+            onUnban={unban}
+            onUnbanAll={unbanAll}
+          />
         )}
         {status?.active && tab === 'events' && (
-          <AttackLog events={events} stats={stats} bans={mergedBans} onBan={openBan} />
+          <AttackLog events={events} stats={stats} bans={currentBanItems} onBan={openBan} />
         )}
         {status?.active && tab === 'whitelist' && (
           <Whitelist clientIp={clientIp} items={whitelistItems} busy={busy} onAdd={addWhitelist} onRemove={removeWhitelist} />

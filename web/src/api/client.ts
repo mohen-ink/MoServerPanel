@@ -211,8 +211,29 @@ export interface Fail2BanJailStatus {
   totalFailed: number;
   currentlyBanned: number;
   totalBanned: number;
+  permanentBanned?: number;
   bannedIps: string[];
   bans?: Fail2BanBanRecord[];
+}
+
+export interface Fail2BanBanPageItem {
+  id?: string;
+  ip: string;
+  source: string;
+  firewallOn: boolean;
+  username?: string;
+  bannedAt?: string;
+  expiresAt?: string;
+  permanent: boolean;
+}
+
+export interface PaginatedFail2BanBans {
+  items: Fail2BanBanPageItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalBans: number;
+  permanentBans: number;
 }
 
 export interface Fail2BanStatus {
@@ -836,7 +857,17 @@ export function createNodeClient(nodeId: string | null) {
     dockerRemoveImage: (id: string, force = false) =>
       nodeRequest<{ ok: boolean }>(`/docker/images/${encodeURIComponent(id)}?force=${force}`, { method: 'DELETE' }),
     dockerPrune: () => nodeRequest<{ deleted: number; spaceReclaimed: number }>('/docker/images/prune', { method: 'POST' }),
-    fail2banStatus: () => nodeRequest<Fail2BanStatus>('/system/fail2ban'),
+    fail2banStatus: (summary = false) =>
+      nodeRequest<Fail2BanStatus>(`/system/fail2ban${summary ? '?summary=1' : ''}`),
+    fail2banBans: (params: { page?: number; pageSize?: number; search?: string; module?: string } = {}) => {
+      const qs = new URLSearchParams();
+      if (params.page) qs.set('page', String(params.page));
+      if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+      if (params.search?.trim()) qs.set('search', params.search.trim());
+      if (params.module) qs.set('module', params.module);
+      const q = qs.toString();
+      return nodeRequest<PaginatedFail2BanBans>(`/system/fail2ban/bans${q ? `?${q}` : ''}`);
+    },
     fail2banEvents: (limit = 250) =>
       nodeRequest<{ items: SecurityEvent[]; total: number; stats: SecurityStats }>(`/system/fail2ban/events?limit=${limit}`),
     installFail2Ban: () => nodeRequest<{ ok: boolean }>('/system/fail2ban/install', { method: 'POST' }),

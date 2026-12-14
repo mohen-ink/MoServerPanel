@@ -234,3 +234,48 @@ func TestLinuxEventLimitsAndRanking(t *testing.T) {
 		t.Fatalf("empty result = %+v", empty)
 	}
 }
+
+func TestFail2BanSummaryAndPagination(t *testing.T) {
+	status := Fail2BanStatus{
+		Installed: true,
+		Active:    true,
+		Jails:     []string{"sshd"},
+		JailItems: []JailStatus{
+			{
+				Name:            "sshd",
+				CurrentlyBanned: 3,
+				TotalBanned:     10,
+				BannedIPs:       []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"},
+				Bans: []Fail2BanBanRecord{
+					{IP: "1.1.1.1", Permanent: true},
+					{IP: "2.2.2.2", Permanent: false, ExpiresAt: "2026-12-15T00:00:00Z"},
+					{IP: "3.3.3.3", Permanent: true},
+				},
+			},
+		},
+	}
+
+	summary := Fail2BanStatusSummary(status)
+	if len(summary.JailItems) != 1 || summary.JailItems[0].PermanentBanned != 2 || len(summary.JailItems[0].Bans) != 0 || len(summary.JailItems[0].BannedIPs) != 0 {
+		t.Fatalf("unexpected summary: %+v", summary.JailItems)
+	}
+
+	panelBans := []BanListItem{
+		{ID: "p1", Target: "4.4.4.4", IP: "4.4.4.4", Username: "admin", Permanent: true, BannedAt: time.Now()},
+	}
+
+	p1 := FilterAndPaginateFail2BanBans(status, panelBans, 1, 2, "", "")
+	if p1.Total != 4 || p1.TotalBans != 4 || p1.PermanentBans != 3 || len(p1.Items) != 2 || p1.Items[0].IP != "1.1.1.1" {
+		t.Fatalf("unexpected page 1: %+v", p1)
+	}
+
+	p2 := FilterAndPaginateFail2BanBans(status, panelBans, 2, 2, "", "")
+	if len(p2.Items) != 2 || p2.Items[1].IP != "4.4.4.4" || p2.Items[1].Source != "panel" {
+		t.Fatalf("unexpected page 2: %+v", p2)
+	}
+
+	filtered := FilterAndPaginateFail2BanBans(status, panelBans, 1, 20, "admin", "panel")
+	if filtered.Total != 1 || filtered.TotalBans != 4 || filtered.Items[0].IP != "4.4.4.4" {
+		t.Fatalf("unexpected filtered page: %+v", filtered)
+	}
+}

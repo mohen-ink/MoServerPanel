@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Cpu, HardDrive, MemoryStick, MoreHorizontal, Network,
+  ArrowDown, ArrowUp, ArrowUpCircle, Cpu, HardDrive, MemoryStick, MoreHorizontal, Network,
   Pencil, Plus, RefreshCw, Search, Server, ShieldOff, TerminalSquare, Trash2,
 } from 'lucide-react';
 import { FleetConfig, FleetNode, FleetOverview, formatBytes, formatDate, hubApi, NodeSnapshot } from '../api/client';
 import { AddNodeModal } from '../components/AddNodeModal';
+import { BatchUpdateModal } from '../components/BatchUpdateModal';
 import { nodeStates } from '../components/NodeSwitcher';
 import {
   Alert, Badge, Button, cn, EmptyState, Field, IconButton, Input, Loading, Modal, ModalFooter,
@@ -229,6 +230,7 @@ export function FleetPage({ config, onNodesChange, onNavigate }: Props) {
   const [sort, setSort] = useState('default');
   const [showRevoked, setShowRevoked] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [batchUpdating, setBatchUpdating] = useState(false);
   const [editing, setEditing] = useState<FleetNode>();
   const [saving, setSaving] = useState(false);
   const generation = useRef(0);
@@ -320,6 +322,7 @@ export function FleetPage({ config, onNodesChange, onNavigate }: Props) {
           <Button aria-label="刷新" title="刷新" disabled={refreshing} onClick={refresh} className="px-2! @min-[36rem]:px-3!">
             <RefreshCw className="size-3.5" /><span className="hidden @min-[36rem]:inline">刷新</span>
           </Button>
+          <Button variant="secondary" icon={ArrowUpCircle} disabled={!data} onClick={() => setBatchUpdating(true)}>批量更新</Button>
           <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>添加节点</Button>
         </div>
       </div>
@@ -367,6 +370,9 @@ export function FleetPage({ config, onNodesChange, onNavigate }: Props) {
         </>
       )}
       {adding && <AddNodeModal config={config} onClose={() => setAdding(false)} onManage={node => onNavigate(node, 'dashboard')} />}
+      {batchUpdating && data && (
+        <BatchUpdateModal overview={data} onClose={() => setBatchUpdating(false)} onCompleted={refresh} />
+      )}
       {editing && (
         <Modal open title="编辑节点" onClose={() => setEditing(undefined)}>
           <form className="space-y-4" onSubmit={e => { e.preventDefault(); save(); }}>

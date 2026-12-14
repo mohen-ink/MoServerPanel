@@ -13,10 +13,74 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mohen-ink/MoServerPanel/internal/native"
 )
+
+const (
+	f2bStatusCacheTTL = 5 * time.Second
+	sshPolicyCacheTTL = 60 * time.Second
+)
+
+var (
+	f2bCacheMu       sync.Mutex
+	f2bCachedAt      time.Time
+	f2bCachedStatus  Fail2BanStatus
+	f2bInFlight      chan struct{}
+	sshPolicyCacheMu sync.Mutex
+	sshPolicyAt      time.Time
+	sshPolicyCached  JailPolicy
+	sshPolicyValid   bool
+)
+
+func InvalidateLinuxFail2BanCache() {
+	f2bCacheMu.Lock()
+	f2bCachedAt = time.Time{}
+	f2bCacheMu.Unlock()
+	sshPolicyCacheMu.Lock()
+	sshPolicyValid = false
+	sshPolicyCacheMu.Unlock()
+}
+
+// LinuxFail2BanStatusCached deduplicates concurrent status reads and reuses
+// snapshots for 5 seconds so status/bans/events don't rerun fail2ban-client.
+func LinuxFail2BanStatusCached(ctx context.Context) Fail2BanStatus {
+	for {
+		f2bCacheMu.Lock()
+		if !f2bCachedAt.IsZero() && time.Since(f2bCachedAt) < f2bStatusCacheTTL {
+			snap := f2bCachedStatus
+			f2bCacheMu.Unlock()
+			return snap
+		}
+		if f2bInFlight != nil {
+			wait := f2bInFlight
+			f2bCacheMu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return Fail2BanStatus{Jails: []string{}, JailItems: []JailStatus{}, Error: ctx.Err().Error()}
+			}
+		}
+		wait := make(chan struct{})
+		f2bInFlight = wait
+		f2bCacheMu.Unlock()
+
+		snap := LinuxFail2BanStatus(ctx)
+
+		f2bCacheMu.Lock()
+		if snap.Error == "" {
+			f2bCachedStatus = snap
+			f2bCachedAt = time.Now()
+		}
+		f2bInFlight = nil
+		close(wait)
+		f2bCacheMu.Unlock()
+		return snap
+	}
+}
 
 const jailFile = "/etc/fail2ban/jail.d/mo-server-panel.local"
 const sshFile = "/etc/fail2ban/jail.d/zz-mo-server-panel-sshd.local"
@@ -80,6 +144,11 @@ func LinuxFail2BanStatus(ctx context.Context) Fail2BanStatus {
 				permanent = duration == "-1" || duration == "0"
 			}
 			item.Bans = parseBanRecords(item.BannedIPs, times, time.Local, permanent)
+			for _, b := range item.Bans {
+				if b.Permanent {
+					item.PermanentBanned++
+				}
+			}
 		}
 		status.JailItems = append(status.JailItems, item)
 	}
@@ -107,6 +176,14 @@ func (p JailPolicy) fail2banTime() int {
 }
 
 func currentSSHPolicy(ctx context.Context, active bool) JailPolicy {
+	sshPolicyCacheMu.Lock()
+	if sshPolicyValid && time.Since(sshPolicyAt) < sshPolicyCacheTTL && sshPolicyCached.Enabled == active {
+		cached := sshPolicyCached
+		sshPolicyCacheMu.Unlock()
+		return cached
+	}
+	sshPolicyCacheMu.Unlock()
+
 	p := JailPolicy{SSH: true, Enabled: active, Port: 22, Find: 600, Retry: 5, Ban: 0}
 	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -145,10 +222,16 @@ func currentSSHPolicy(ctx context.Context, active bool) JailPolicy {
 		}
 		p.Ignore = strings.Join(ips, " ")
 	}
+	sshPolicyCacheMu.Lock()
+	sshPolicyCached = p
+	sshPolicyAt = time.Now()
+	sshPolicyValid = true
+	sshPolicyCacheMu.Unlock()
 	return p
 }
 
 func ConfigureJail(ctx context.Context, policy JailPolicy) error {
+	defer InvalidateLinuxFail2BanCache()
 	lock, err := native.Lock(jailLock, 0)
 	if err != nil {
 		return err
@@ -166,6 +249,7 @@ func UnbanLinuxFail2BanIP(ctx context.Context, jail, address string) error {
 }
 
 func setFail2BanIP(ctx context.Context, jail, address string, ban bool) error {
+	defer InvalidateLinuxFail2BanCache()
 	addr, err := netip.ParseAddr(address)
 	if err != nil || addr.Zone() != "" {
 		return errors.New("需要单个 IP 地址")
@@ -206,6 +290,7 @@ func setFail2BanIP(ctx context.Context, jail, address string, ban bool) error {
 }
 
 func UnbanAllLinuxFail2Ban(ctx context.Context, jail string) (int, error) {
+	defer InvalidateLinuxFail2BanCache()
 	lock, err := native.Lock(jailLock, 0)
 	if err != nil {
 		return 0, err
@@ -259,6 +344,7 @@ func UnbanAllLinuxFail2Ban(ctx context.Context, jail string) (int, error) {
 }
 
 func UpdateLinuxFail2BanWhitelist(ctx context.Context, target string, add bool) (int, error) {
+	defer InvalidateLinuxFail2BanCache()
 	target, cidr, err := NormalizeTarget(target)
 	if err != nil {
 		return 0, err

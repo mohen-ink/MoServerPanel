@@ -39,8 +39,29 @@ type JailStatus struct {
 	TotalFailed     int                 `json:"totalFailed"`
 	CurrentlyBanned int                 `json:"currentlyBanned"`
 	TotalBanned     int                 `json:"totalBanned"`
+	PermanentBanned int                 `json:"permanentBanned,omitempty"`
 	BannedIPs       []string            `json:"bannedIps"`
 	Bans            []Fail2BanBanRecord `json:"bans"`
+}
+
+type Fail2BanBanPageItem struct {
+	ID         string `json:"id,omitempty"`
+	IP         string `json:"ip"`
+	Source     string `json:"source"`
+	FirewallOn bool   `json:"firewallOn"`
+	Username   string `json:"username,omitempty"`
+	BannedAt   string `json:"bannedAt,omitempty"`
+	ExpiresAt  string `json:"expiresAt,omitempty"`
+	Permanent  bool   `json:"permanent"`
+}
+
+type PaginatedFail2BanBans struct {
+	Items         []Fail2BanBanPageItem `json:"items"`
+	Total         int                   `json:"total"`
+	Page          int                   `json:"page"`
+	PageSize      int                   `json:"pageSize"`
+	TotalBans     int                   `json:"totalBans"`
+	PermanentBans int                   `json:"permanentBans"`
 }
 
 type Fail2BanStatus struct {
@@ -378,4 +399,152 @@ func linuxEventStats(events []config.SecurityEvent, now time.Time, bannedIPs map
 	stats.TopIPs = linuxTopRank(ips, bannedIPs)
 	stats.TopUsernames = linuxTopRank(users, nil)
 	return stats
+}
+
+func fail2banModuleKey(name string) string {
+	switch name {
+	case "sshd":
+		return "ssh"
+	case panelJail:
+		return "panel"
+	default:
+		return name
+	}
+}
+
+func Fail2BanStatusSummary(status Fail2BanStatus) Fail2BanStatus {
+	out := status
+	out.JailItems = make([]JailStatus, len(status.JailItems))
+	for i, jail := range status.JailItems {
+		perm := jail.PermanentBanned
+		if perm == 0 && len(jail.Bans) > 0 {
+			for _, b := range jail.Bans {
+				if b.Permanent {
+					perm++
+				}
+			}
+		}
+		jail.PermanentBanned = perm
+		jail.BannedIPs = []string{}
+		jail.Bans = []Fail2BanBanRecord{}
+		out.JailItems[i] = jail
+	}
+	return out
+}
+
+func FilterAndPaginateFail2BanBans(
+	status Fail2BanStatus,
+	panelBans []BanListItem,
+	page, pageSize int,
+	search, module string,
+) PaginatedFail2BanBans {
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	if page <= 0 {
+		page = 1
+	}
+	query := strings.ToLower(strings.TrimSpace(search))
+	modFilter := strings.ToLower(strings.TrimSpace(module))
+
+	totalBans := 0
+	permanentBans := 0
+	matched := make([]Fail2BanBanPageItem, 0, pageSize)
+
+	matchAndCollect := func(item Fail2BanBanPageItem) {
+		totalBans++
+		if item.Permanent {
+			permanentBans++
+		}
+		key := fail2banModuleKey(item.Source)
+		if modFilter != "" && strings.ToLower(key) != modFilter {
+			return
+		}
+		if query != "" {
+			label := key
+			if key == "panel" {
+				label = "web 面板"
+			}
+			if !strings.Contains(strings.ToLower(item.IP), query) &&
+				!strings.Contains(strings.ToLower(item.Source), query) &&
+				!strings.Contains(strings.ToLower(item.Username), query) &&
+				!strings.Contains(label, query) {
+				return
+			}
+		}
+		matched = append(matched, item)
+	}
+
+	if status.Active {
+		for _, jail := range status.JailItems {
+			if len(jail.Bans) > 0 {
+				for _, b := range jail.Bans {
+					matchAndCollect(Fail2BanBanPageItem{
+						IP:         b.IP,
+						Source:     jail.Name,
+						FirewallOn: true,
+						BannedAt:   b.BannedAt,
+						ExpiresAt:  b.ExpiresAt,
+						Permanent:  b.Permanent,
+					})
+				}
+			} else {
+				for _, ip := range jail.BannedIPs {
+					matchAndCollect(Fail2BanBanPageItem{
+						IP:         ip,
+						Source:     jail.Name,
+						FirewallOn: true,
+					})
+				}
+			}
+		}
+	}
+
+	for _, b := range panelBans {
+		ip := b.Target
+		if ip == "" {
+			continue
+		}
+		expiresAt := ""
+		if b.ExpiresAt != nil {
+			expiresAt = b.ExpiresAt.Format(time.RFC3339)
+		}
+		matchAndCollect(Fail2BanBanPageItem{
+			ID:         b.ID,
+			IP:         ip,
+			Source:     "panel",
+			FirewallOn: false,
+			Username:   b.Username,
+			BannedAt:   b.BannedAt.Format(time.RFC3339),
+			ExpiresAt:  expiresAt,
+			Permanent:  b.Permanent,
+		})
+	}
+
+	total := len(matched)
+	totalPages := max(1, (total+pageSize-1)/pageSize)
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * pageSize
+	if start > total {
+		start = total
+	}
+	end := min(total, start+pageSize)
+	items := matched[start:end]
+	if items == nil {
+		items = []Fail2BanBanPageItem{}
+	}
+
+	return PaginatedFail2BanBans{
+		Items:         items,
+		Total:         total,
+		Page:          page,
+		PageSize:      pageSize,
+		TotalBans:     totalBans,
+		PermanentBans: permanentBans,
+	}
 }

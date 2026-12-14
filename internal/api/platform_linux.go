@@ -79,6 +79,7 @@ func (s *Server) registerPlatformRoutes(registerFirewall func(string, http.Handl
 	s.mux.Handle("POST /api/nginx/install", s.requireAuth(http.HandlerFunc(s.handleInstallNginx)))
 	s.mux.Handle("POST /api/system/fail2ban/install", s.requireAuth(http.HandlerFunc(s.handleInstallFail2Ban)))
 	s.mux.Handle("GET /api/system/fail2ban", s.requireAuth(http.HandlerFunc(s.handleFail2BanStatus)))
+	s.mux.Handle("GET /api/system/fail2ban/bans", s.requireAuth(http.HandlerFunc(s.handleFail2BanBans)))
 	s.mux.Handle("GET /api/system/fail2ban/events", s.requireAuth(http.HandlerFunc(s.handleFail2BanEvents)))
 	s.mux.Handle("POST /api/system/fail2ban/ban", s.requireAuth(http.HandlerFunc(s.handleFail2BanBan)))
 	s.mux.Handle("POST /api/system/fail2ban/unban", s.requireAuth(http.HandlerFunc(s.handleFail2BanUnban)))
@@ -138,6 +139,7 @@ func (s *Server) handleInstallFail2Ban(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
+	security.InvalidateLinuxFail2BanCache()
 	jailProbe.Lock()
 	jailProbe.checked = time.Time{}
 	jailProbe.Unlock()
@@ -175,7 +177,10 @@ func (s *Server) handleJailPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFail2BanStatus(w http.ResponseWriter, r *http.Request) {
-	status := security.LinuxFail2BanStatus(r.Context())
+	status := security.LinuxFail2BanStatusCached(r.Context())
+	if r.URL.Query().Get("summary") == "1" {
+		status = security.Fail2BanStatusSummary(status)
+	}
 	if addr, ip, ok := security.NormalizeIP(clientIP(r)); ok && !security.IsLoopbackOrUnspecified(addr) {
 		status.ClientIP = ip
 	}
@@ -185,9 +190,25 @@ func (s *Server) handleFail2BanStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
+func (s *Server) handleFail2BanBans(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
+	status := security.LinuxFail2BanStatusCached(r.Context())
+	result := security.FilterAndPaginateFail2BanBans(
+		status,
+		s.secMgr.ListBans("panel"),
+		page,
+		pageSize,
+		q.Get("search"),
+		q.Get("module"),
+	)
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleFail2BanEvents(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	status := security.LinuxFail2BanStatus(r.Context())
+	status := security.LinuxFail2BanStatusCached(r.Context())
 	banned := make(map[string]bool)
 	totalFailed, active, permanent := 0, 0, 0
 	for _, jail := range status.JailItems {
