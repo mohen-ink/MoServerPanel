@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-14
+
+### Added
+- **单入口多机联邦管理（Fleet）**：主控与被管节点共用同一单文件程序，支持 `standalone` / `hub` / `agent` 三种运行模式，单机用户零破坏升级。
+  - **反向安全隧道与鉴权边界**：基于 `coder/websocket` + `hashicorp/yamux` 由节点主动外连主控（完整复用面板网络代理配置），通过隧道专属内部 HTTP Server 与私有 Context 建立信任，纯受管节点（`managedOnly`）零公网端口暴露、免设本机管理员密码并自动禁用本机登录与初始化入口。
+  - **全功能反向代理与网页终端透传**：主控支持通过 `/api/nodes/{id}/proxy/...` 透传目标节点全部业务 API 与 `xterm.js` 网页终端（兼容 Linux PTY 与 Windows ConPTY），登出或吊销节点时立即断开活跃远程会话，且隔离主控与节点 Cookie。
+  - **多机总览大屏与跨平台节点切换**：新增「多机总览」页面（KPI 环形概览卡、实时刷新时间戳、全网速率、节点搜索与排序、响应式列表/卡片、一键直达终端与重命名/吊销/删除），侧边栏新增节点切换器并自动按目标节点平台能力切换 Linux / Windows 专属导航菜单。
+  - **网页一键部署与 CLI 接入**：主控内置 `/fleet/install.sh` 与 `/fleet/install.ps1` 一键安装脚本（含旧版检测、SHA-256 校验及先接入后启服务），「添加节点」弹窗生成 Linux / Windows / 已安装面板三种一次性接入命令并自动检测上线；新增 `fleet join / leave / status` 子命令。
+
+### Changed
+- 面板设置页（本机视角）新增「多机联邦」开关卡片，支持运行期即时启停主控模式、配置主控对外地址，并附带可折叠的 Nginx WebSocket 反向代理参考配置。
+- 将全站共享 `Select` 组件重构为自定义 Portal 圆角浮层下拉菜单，统一浅色/深色主题视觉质感，与输入框保持像素级高度对齐（`32px` / `36px`）并彻底消除 Chromium 原生双箭头与黑框下拉问题。
+- 登录 Cookie 根据 `TLS` 或 `X-Forwarded-Proto: https` 自动设置 `Secure` 属性，兼顾 Nginx HTTPS 反代与本地 HTTP 调试。
+
+### Fixed
+- 修复切换至远程节点时设置页自更新轮询、修改密码、RDP/SSH 地址拼接、防火墙管理端口识别、Windows 防火墙默认自动放行端口及跨节点遗留确认框等 5 处本机假设问题。
+
 ## [0.2.3] - 2026-12-13
 
 ### Added
@@ -162,7 +179,8 @@ MoServerPanel 首次支持 Linux。Windows 用户继续使用 `mo-server-panel.e
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.0...v0.2.1
