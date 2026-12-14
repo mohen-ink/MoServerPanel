@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-14
+
 ### Added
 - **Nginx 静态网站支持**：站点新建/编辑新增「静态网站」模式，支持配置根目录、默认首页文件、SPA 路由回退（`try_files ... =404`）、敏感隐藏文件拦截（保留 `/.well-known/` 例外）及附加自定义指令局部反代，并加入 Linux 目录权限只读诊断与 Fleet 跨版本能力兼容。
 - **Linux 轻量 Docker 与 Compose 管理（支持多机联邦 Fleet）**：
@@ -202,7 +204,9 @@ MoServerPanel 首次支持 Linux。Windows 用户继续使用 `mo-server-panel.e
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.5...v0.2.6
+[0.2.5]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.1...v0.2.2
