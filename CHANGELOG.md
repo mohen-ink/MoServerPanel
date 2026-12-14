@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-14
+
+### Added
+- **SSL 证书异步实时进度**：证书申请与续期接入 `internal/jobs` 异步任务引擎，实时展示阶段百分比与 `lego` 验证日志流，刷新页面或切换菜单自动恢复任务进度；同时支持复用面板网络代理配置。
+- **Docker 单容器编辑与安全重建**：容器列表支持直接编辑镜像、端口映射、目录/命名卷挂载、环境变量、网络、重启策略与启动命令并重建容器（先备份重命名原容器再重建，创建或启动失败自动回滚）。
+- **入侵防护分页展示**：Linux 与 Windows 封禁名单及攻击日志列表统一加入分页与每页条数切换，解决数千条封禁记录全量渲染卡顿问题。
+
+### Changed
+- **DNS 账号明文回显**：点击编辑已有 DNS 账号时明文回显已保存的 API Token / AccessKey 并提供一键复制按钮，表格列表仍保留脱敏摘要。
+
+### Fixed
+- **Linux `iptables` 子链展开与智能插位**：自动展开展示 `INPUT` 中跳转的自定义子链（如 `1PANEL_BASIC*`）端口规则并支持直接编辑/启停；新增放行规则自动插入至兜底 `DROP` / `*_AFTER` 链之前，避免在默认拒绝策略下规则不生效。
+
 ## [0.2.6] - 2026-12-14
 
 ### Added
@@ -204,7 +217,8 @@ MoServerPanel 首次支持 Linux。Windows 用户继续使用 `mo-server-panel.e
 - 修复内置 SSH `exec` 命令在客户端未关闭 stdin 时等待 EOF 导致的超时死锁问题，并改用 PowerShell `-EncodedCommand` 执行命令。
 - 修复 Windows 8.3 短路径（如 `RUNNER~1` / `PROGRA~1`）导致内嵌 Nginx 校验与启动失败的问题，初始化数据目录与自定义 Nginx 目录时自动展开为完整长路径。
 
-[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/mohen-ink/MoServerPanel/compare/v0.2.3...v0.2.4
