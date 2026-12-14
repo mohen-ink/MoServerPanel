@@ -5,20 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mohen-ink/MoServerPanel/internal/native"
 )
 
-const panelJail = "mo-server-panel"
 const jailFile = "/etc/fail2ban/jail.d/mo-server-panel.local"
 const sshFile = "/etc/fail2ban/jail.d/zz-mo-server-panel-sshd.local"
 const filterFile = "/etc/fail2ban/filter.d/mo-server-panel.conf"
@@ -30,32 +29,6 @@ failregex = ^\s*(?:\S+\s+)*\[auth\] panel login failure remote_ip=<HOST>\s*$
 ignoreregex =
 journalmatch = _SYSTEMD_UNIT=mo-server-panel.service
 `
-
-type JailPolicy struct {
-	SSH     bool   `json:"ssh,omitempty"`
-	Enabled bool   `json:"enabled"`
-	Port    int    `json:"port"`
-	Find    int    `json:"find"`
-	Retry   int    `json:"retry"`
-	Ban     int    `json:"ban"` // 0 means permanent in the panel.
-	Ignore  string `json:"ignore"`
-}
-
-type JailStatus struct {
-	Name      string   `json:"name"`
-	BannedIPs []string `json:"bannedIps"`
-}
-
-type Fail2BanStatus struct {
-	Installed bool         `json:"installed"`
-	Active    bool         `json:"active"`
-	Managed   bool         `json:"managed"`
-	Jails     []string     `json:"jails"`
-	JailItems []JailStatus `json:"jailItems"`
-	Policy    JailPolicy   `json:"policy"`
-	SSHPolicy JailPolicy   `json:"sshPolicy"`
-	Error     string       `json:"error,omitempty"`
-}
 
 func LinuxFail2BanStatus(ctx context.Context) Fail2BanStatus {
 	status := Fail2BanStatus{Jails: []string{}, JailItems: []JailStatus{}}
@@ -87,17 +60,28 @@ func LinuxFail2BanStatus(ctx context.Context) Fail2BanStatus {
 	}
 	ssh.Enabled = sshActive
 	status.SSHPolicy = ssh
-	for index, name := range status.Jails {
-		if index >= 32 {
-			status.Error = "最多展示前 32 个 jail 的详情"
-			break
-		}
+	for _, name := range status.Jails {
 		output, err := client(ctx, "status", name)
 		if err != nil {
 			status.Error = err.Error()
 			continue
 		}
-		status.JailItems = append(status.JailItems, JailStatus{Name: name, BannedIPs: parseFail2BanIPs(output)})
+		item := parseJailStatus(name, output)
+		if len(item.BannedIPs) > 0 {
+			times, err := client(ctx, "get", name, "banip", "--with-time")
+			permanent := false
+			switch {
+			case name == "sshd":
+				permanent = ssh.Ban == 0
+			case name == panelJail && owned:
+				permanent = policy.Ban == 0
+			case err != nil || times == "":
+				duration, _ := client(ctx, "get", name, "bantime")
+				permanent = duration == "-1" || duration == "0"
+			}
+			item.Bans = parseBanRecords(item.BannedIPs, times, time.Local, permanent)
+		}
+		status.JailItems = append(status.JailItems, item)
 	}
 	return status
 }
@@ -124,7 +108,9 @@ func (p JailPolicy) fail2banTime() int {
 
 func currentSSHPolicy(ctx context.Context, active bool) JailPolicy {
 	p := JailPolicy{SSH: true, Enabled: active, Port: 22, Find: 600, Retry: 5, Ban: 0}
-	if out, err := native.Command(ctx, "sshd", "-T").Output(); err == nil {
+	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if out, err := native.Command(probe, "sshd", "-T").Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if raw, ok := strings.CutPrefix(line, "port "); ok {
 				if port, err := strconv.Atoi(raw); err == nil && port > 0 && port <= 65535 {
@@ -149,7 +135,7 @@ func currentSSHPolicy(ctx context.Context, active bool) JailPolicy {
 	}
 	if text, err := client(ctx, "get", "sshd", "ignoreip"); err == nil {
 		var ips []string
-		for _, word := range strings.Fields(text) {
+		for word := range strings.FieldsSeq(strings.ReplaceAll(text, ",", " ")) {
 			if word == "127.0.0.0/8" || word == "::1" {
 				continue
 			}
@@ -171,10 +157,21 @@ func ConfigureJail(ctx context.Context, policy JailPolicy) error {
 	return applyPolicy(ctx, policy)
 }
 
+func BanLinuxFail2BanIP(ctx context.Context, jail, address string) error {
+	return setFail2BanIP(ctx, jail, address, true)
+}
+
 func UnbanLinuxFail2BanIP(ctx context.Context, jail, address string) error {
+	return setFail2BanIP(ctx, jail, address, false)
+}
+
+func setFail2BanIP(ctx context.Context, jail, address string, ban bool) error {
 	addr, err := netip.ParseAddr(address)
 	if err != nil || addr.Zone() != "" {
 		return errors.New("需要单个 IP 地址")
+	}
+	if ban && IsLoopbackOrUnspecified(addr) {
+		return errors.New("禁止封禁回环或未指定地址")
 	}
 	lock, err := native.Lock(jailLock, 0)
 	if err != nil {
@@ -185,10 +182,20 @@ func UnbanLinuxFail2BanIP(ctx context.Context, jail, address string) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(parseJails(summary), jail) {
+	jails := parseJails(summary)
+	ip := addr.Unmap().String()
+	if ban {
+		jail, err = banJail(jails, jail)
+		if err != nil {
+			return err
+		}
+		_, err = client(ctx, "set", jail, "banip", ip)
+		return err
+	}
+	if !slices.Contains(jails, jail) {
 		return errors.New("防护规则不存在")
 	}
-	result, err := client(ctx, "set", jail, "unbanip", addr.Unmap().String())
+	result, err := client(ctx, "set", jail, "unbanip", ip)
 	if err != nil {
 		return err
 	}
@@ -198,53 +205,179 @@ func UnbanLinuxFail2BanIP(ctx context.Context, jail, address string) error {
 	return nil
 }
 
+func UnbanAllLinuxFail2Ban(ctx context.Context, jail string) (int, error) {
+	lock, err := native.Lock(jailLock, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Close()
+	summary, err := client(ctx, "status")
+	if err != nil {
+		return 0, err
+	}
+	jails := parseJails(summary)
+	args := []string{"unban", "--all"}
+	if jail != "" {
+		if !slices.Contains(jails, jail) {
+			return 0, errors.New("防护规则不存在")
+		}
+		jails = []string{jail}
+		args = []string{"set", jail, "unbanip", "--all"}
+	}
+	var snapshot []JailStatus
+	count := 0
+	for _, name := range jails {
+		output, err := client(ctx, "status", name)
+		if err != nil {
+			return 0, err
+		}
+		item := parseJailStatus(name, output)
+		snapshot = append(snapshot, item)
+		count += item.CurrentlyBanned
+	}
+	// Older clients may treat --all as an address and report zero removals.
+	result, bulkErr := client(ctx, args...)
+	if bulkErr == nil && (result != "0" || count == 0) {
+		return count, nil
+	}
+	removed := 0
+	for _, item := range snapshot {
+		if len(item.BannedIPs) < item.CurrentlyBanned {
+			return removed, fmt.Errorf("%s 未返回完整的封禁 IP 列表，无法逐个解封", item.Name)
+		}
+		for _, ip := range item.BannedIPs {
+			result, err := client(ctx, "set", item.Name, "unbanip", ip)
+			if err != nil {
+				return removed, err
+			}
+			if result == "1" {
+				removed++
+			}
+		}
+	}
+	return removed, nil
+}
+
+func UpdateLinuxFail2BanWhitelist(ctx context.Context, target string, add bool) (int, error) {
+	target, cidr, err := NormalizeTarget(target)
+	if err != nil {
+		return 0, err
+	}
+	if TargetsOverlap(target, "127.0.0.0/8") || TargetContainsIP(target, netip.IPv6Loopback()) {
+		return 0, errors.New("禁止修改本机回环地址的白名单")
+	}
+	lock, err := native.Lock(jailLock, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Close()
+	summary, err := client(ctx, "status")
+	if err != nil {
+		return 0, err
+	}
+	jails := parseJails(summary)
+	var policies []JailPolicy
+	sshActive := slices.Contains(jails, "sshd")
+	if ssh, managed := managedPolicy(sshFile); sshActive || managed {
+		if ssh.Port == 0 {
+			ssh = currentSSHPolicy(ctx, sshActive)
+		}
+		ssh.SSH = true
+		ssh.Enabled = sshActive || ssh.Enabled
+		policies = append(policies, ssh)
+	}
+	panel, managed := managedPolicy(jailFile)
+	if (managed && panel.Enabled) || slices.Contains(jails, panelJail) {
+		if !managed || panel.Port == 0 {
+			return 0, errors.New("无法读取托管的面板防护策略，拒绝覆盖")
+		}
+		panel.SSH = false
+		panel.Enabled = true
+		policies = append(policies, panel)
+	}
+	if len(policies) == 0 {
+		return 0, errors.New("请先启用至少一个防护规则")
+	}
+	for i := range policies {
+		policies[i].Ignore, err = updateIgnore(policies[i].Ignore, target, add)
+		if err != nil {
+			return 0, err
+		}
+	}
+	// applyPolicy rolls back its own jail. Restore SSH too if the panel update fails.
+	var previousSSH []byte
+	if len(policies) == 2 {
+		previousSSH, err = readManagedConfig(sshFile)
+		if err != nil {
+			return 0, err
+		}
+	}
+	for i, policy := range policies {
+		if err := applyPolicy(ctx, policy); err != nil {
+			if i == 1 {
+				rollback := replaceConfig(sshFile, previousSSH)
+				_, reload := client(context.WithoutCancel(ctx), "reload")
+				return 0, errors.Join(err, rollback, reload)
+			}
+			return 0, err
+		}
+	}
+	unbanned := 0
+	if add && !cidr {
+		for _, name := range jails {
+			output, err := client(ctx, "status", name)
+			if err != nil || !slices.Contains(parseJailStatus(name, output).BannedIPs, target) {
+				continue
+			}
+			if result, err := client(ctx, "set", name, "unbanip", target); err == nil && result == "1" {
+				unbanned++
+			}
+		}
+	}
+	return unbanned, nil
+}
+
+func LinuxSecurityEvents(ctx context.Context, limit int, bannedIPs map[string]bool, totalFailedFromJails int) LinuxSecurityEventsResponse {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	out, err := native.Command(ctx, "journalctl", "--since", "24 hours ago", "-n", "1500", "--no-pager", "--output=short-iso",
+		"-u", "ssh", "-u", "sshd", "-u", "fail2ban", "-u", panelJail).Output()
+	if err != nil {
+		out = nil
+	}
+	return parseLinuxSecurityEvents(string(out), fail2banLogTail(), time.Now(), limit, bannedIPs, totalFailedFromJails)
+}
+
+func fail2banLogTail() string {
+	const limit = 256 << 10
+	f, err := os.Open("/var/log/fail2ban.log")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	data, err := io.ReadAll(io.NewSectionReader(f, max(0, info.Size()-limit), limit))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
 func client(ctx context.Context, args ...string) (string, error) {
 	path, err := exec.LookPath("fail2ban-client")
 	if err != nil {
 		return "", errors.New("未安装 fail2ban")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	out, err := native.Command(ctx, path, args...).Output()
 	if err != nil {
 		return "", fmt.Errorf("fail2ban 操作失败，请检查服务状态和配置: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-var jailName = regexp.MustCompile(`^[[:alnum:]_][[:alnum:]_.-]{0,99}$`)
-
-func parseJails(output string) []string {
-	names := []string{}
-	for _, line := range strings.Split(output, "\n") {
-		if _, list, found := strings.Cut(line, "Jail list:"); found {
-			for _, value := range strings.Split(list, ",") {
-				name := strings.TrimSpace(value)
-				if jailName.MatchString(name) {
-					names = append(names, name)
-				}
-			}
-		}
-	}
-	return names
-}
-
-func parseFail2BanIPs(output string) []string {
-	addresses := []string{}
-	seen := map[string]bool{}
-	for _, line := range strings.Split(output, "\n") {
-		if _, list, found := strings.Cut(line, "Banned IP list:"); found {
-			for _, raw := range strings.Fields(list) {
-				if ip, err := netip.ParseAddr(raw); err == nil {
-					key := ip.Unmap().String()
-					if !seen[key] {
-						addresses = append(addresses, key)
-						seen[key] = true
-					}
-				}
-			}
-		}
-	}
-	sort.Strings(addresses)
-	return addresses
 }
 
 func readManagedConfig(path string) ([]byte, error) {
@@ -284,15 +417,11 @@ func renderJail(policy JailPolicy) (string, error) {
 	if policy.Port < 1 || policy.Port > 65535 || policy.Find < 10 || policy.Find > 604800 || policy.Retry < 1 || policy.Retry > 1000 || policy.Ban < 0 || policy.Ban > 31536000 || len(policy.Ignore) > 2048 {
 		return "", errors.New("请检查端口、统计窗口、失败次数、封禁时间和白名单长度")
 	}
-	var ignore []string
-	for _, raw := range strings.Fields(strings.ReplaceAll(policy.Ignore, ",", " ")) {
-		value, _, err := NormalizeTarget(raw)
-		if err != nil {
-			return "", err
-		}
-		ignore = append(ignore, value)
+	ignore, err := updateIgnore(policy.Ignore, "", false)
+	if err != nil {
+		return "", err
 	}
-	policy.Ignore = strings.Join(ignore, " ")
+	policy.Ignore = ignore
 	metadata, err := json.Marshal(policy)
 	if err != nil {
 		return "", err

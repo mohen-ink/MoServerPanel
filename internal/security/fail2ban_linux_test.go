@@ -3,11 +3,11 @@
 package security
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -78,16 +78,9 @@ func TestFail2BanFilter(t *testing.T) {
 }
 
 func TestFail2BanJailIsolation(t *testing.T) {
-	names := parseJails("Status\n`- Jail list:\tsshd, mo-server-panel\n")
-	if !reflect.DeepEqual(names, []string{"sshd", "mo-server-panel"}) {
-		t.Fatal(names)
-	}
-	if got := parseFail2BanIPs("`- Banned IP list:\t"); got == nil || len(got) != 0 {
-		t.Fatal("empty list must encode as []")
-	}
-	policy := JailPolicy{Enabled: true, Find: 300, Ban: 3600, Retry: 5, Port: 8900, Ignore: "192.0.2.11/24, ::1"}
+	policy := JailPolicy{Enabled: true, Find: 300, Ban: 3600, Retry: 5, Port: 8900, Ignore: "192.0.2.11/24, ::1 192.0.2.0/24"}
 	data, err := renderJail(policy)
-	if err != nil || strings.Contains(data, "[sshd]") || !strings.Contains(data, "192.0.2.0/24") || !strings.Contains(data, "port = 8900") {
+	if err != nil || strings.Contains(data, "[sshd]") || !strings.Contains(data, "ignoreip = 127.0.0.0/8 ::1 192.0.2.0/24\n") || !strings.Contains(data, "port = 8900") {
 		t.Fatal(data, err)
 	}
 	policy.Ignore = "bad\n[other]"
@@ -96,10 +89,24 @@ func TestFail2BanJailIsolation(t *testing.T) {
 	}
 }
 
-func TestParseFail2BanIPs(t *testing.T) {
-	output := "Status for the jail: sshd\n|- Banned IP list: 192.0.2.10 2001:db8::2 192.0.2.10\n"
-	want := []string{"192.0.2.10", "2001:db8::2"}
-	if got := parseFail2BanIPs(output); !reflect.DeepEqual(got, want) {
-		t.Fatalf("parsed IPs = %#v, want %#v", got, want)
+func TestFail2BanRejectsInvalidTargets(t *testing.T) {
+	for _, ip := range []string{"", "invalid", "192.0.2.0/24", "fe80::1%eth0", "127.20.30.40", "::1", "::ffff:127.0.0.1", "0.0.0.0"} {
+		if err := BanLinuxFail2BanIP(context.Background(), "sshd", ip); err == nil {
+			t.Errorf("accepted ban for %q", ip)
+		}
+	}
+	for _, target := range []string{"invalid", "127.3.4.5", "127.2.0.0/16", "::1/128", "0.0.0.0/0"} {
+		if _, err := UpdateLinuxFail2BanWhitelist(context.Background(), target, true); err == nil {
+			t.Errorf("accepted whitelist target %q", target)
+		}
+	}
+}
+
+func TestLinuxSecurityEventsNoJournal(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	result := LinuxSecurityEvents(context.Background(), 250, nil, 123)
+	// The local Fail2ban log can still supply ban and unban events.
+	if result.Items == nil || result.Stats.TodayFailures != 0 || result.Stats.TotalFailures != 123 || len(result.Stats.HourlyTrend) != 24 {
+		t.Fatalf("unexpected fallback: %+v", result)
 	}
 }

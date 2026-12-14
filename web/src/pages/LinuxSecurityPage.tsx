@@ -1,8 +1,36 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Download, Play, RefreshCw, Save, Shield, Terminal, Unlock } from 'lucide-react';
-import { BanEntry, Fail2BanPolicy, Fail2BanStatus } from '../api/client';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Activity, Ban, CheckCircle2, Clock, Download, Infinity as InfinityIcon, Play, Plus, RefreshCw,
+  Save, Search, Shield, ShieldAlert, ShieldCheck, Sliders, Terminal, Trash2, Unlock, UserCheck, Users,
+} from 'lucide-react';
+import {
+  BanEntry, Fail2BanBanRecord, Fail2BanPolicy, Fail2BanStatus, formatDate, SecurityEvent, SecurityStats,
+} from '../api/client';
 import { useNode } from '../contexts/NodeContext';
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, Loading, PageHeader, Select, Switch, Table, TBody, Td, Th, THead, Tr, useToast } from '../components/UI';
+import {
+  Alert, Badge, Button, Card, cn, EmptyState, Field, IconButton, Input, Loading, Modal, ModalFooter,
+  PageHeader, Select, StatusBadge, Switch, Table, Tabs, TBody, Td, Th, THead, Tr, useConfirm, useToast,
+} from '../components/UI';
+
+function moduleKey(name: string) {
+  if (name === 'sshd') return 'ssh';
+  if (name === 'mo-server-panel') return 'panel';
+  return name;
+}
+
+function ModuleBadge({ name }: { name: string }) {
+  switch (moduleKey(name)) {
+    case 'ssh': return <Badge tone="warning">SSH</Badge>;
+    case 'panel': return <Badge tone="brand">面板</Badge>;
+    default: return <Badge tone="neutral">{name}</Badge>;
+  }
+}
+
+const actions: Record<string, { label: string; tone: 'warning' | 'danger' | 'success' }> = {
+  auth_fail: { label: '认证失败', tone: 'warning' },
+  ban: { label: '自动封禁', tone: 'danger' },
+  unban: { label: '已解封', tone: 'success' },
+};
 
 const units = [
   { label: '天', seconds: 86400 },
@@ -64,7 +92,7 @@ function Protection({ initial, busy, save }: {
     setWindowTime(duration(initial.find));
     setPreset(presets.find(p => p.seconds === initial.ban)?.seconds ?? null);
     setCustom(duration(initial.ban || 1800));
-  }, [initial.ssh, initial.enabled, initial.port, initial.retry, initial.find, initial.ban, initial.ignore]);
+  }, [initial.ssh, initial.enabled, initial.port, initial.retry, initial.find, initial.ban]);
 
   return (
     <Card title={title} icon={policy.ssh ? Terminal : Shield} className="flex flex-col" bodyClassName="flex flex-1"
@@ -72,7 +100,7 @@ function Protection({ initial, busy, save }: {
         onChange={enabled => setPolicy({ ...policy, enabled })} />}>
       <form aria-label={title} className="@container flex min-w-0 flex-1 flex-col gap-5" onSubmit={e => {
         e.preventDefault();
-        save({ ...policy, find: Number(windowTime.amount) * windowTime.unit,
+        save({ ...policy, ignore: initial.ignore, find: Number(windowTime.amount) * windowTime.unit,
           ban: preset ?? Number(custom.amount) * custom.unit });
       }}>
         <div className="grid grid-cols-2 @[24rem]:grid-cols-[1fr_1fr_1.65fr] gap-3">
@@ -105,10 +133,6 @@ function Protection({ initial, busy, save }: {
             <TimeInput label="自定义时长" min={1} max={31536000} value={custom} onChange={setCustom} />
           </div>}
         </fieldset>
-        <Field label="白名单">
-          <Input placeholder="IP 或网段，多个用空格分隔" value={policy.ignore}
-            onChange={e => setPolicy({ ...policy, ignore: e.target.value })} />
-        </Field>
         <div className="mt-auto flex justify-end">
           <Button type="submit" variant="primary" icon={Save} disabled={busy}>保存</Button>
         </div>
@@ -117,94 +141,732 @@ function Protection({ initial, busy, save }: {
   );
 }
 
-export const LinuxSecurityPage: React.FC = () => {
+function Overview({ status, stats, bans }: {
+  status: Fail2BanStatus;
+  stats?: SecurityStats;
+  bans: BanRow[];
+}) {
+  const { jails, jailItems, sshPolicy, policy } = status;
+  const activeBans = jailItems.reduce((n, jail) =>
+    n + (jail.currentlyBanned ?? jail.bans?.length ?? jail.bannedIps.length), 0)
+    + bans.filter(b => !b.firewallOn).length;
+  const totalFailed = jailItems.reduce((n, jail) => n + (jail.totalFailed ?? 0), 0);
+  const currentlyFailed = jailItems.reduce((n, jail) => n + (jail.currentlyFailed ?? 0), 0);
+  const permanentBans = bans.filter(b => b.permanent).length;
+  const activeModulesCount = [sshPolicy, policy].filter(p => p.enabled).length;
+  const metrics = [
+    {
+      label: '当前生效封禁', icon: Ban, color: 'bg-danger-soft text-danger-fg', value: activeBans,
+      detail: `永久封禁 ${permanentBans} 条 · 生效规则 ${jails.length} 个`,
+    },
+    {
+      label: '今日认证失败', icon: ShieldAlert, color: 'bg-warning-soft text-warning-fg', value: stats?.todayFailures ?? 0,
+      detail: `累计拦截 ${totalFailed} 次 · 当前窗口 ${currentlyFailed} 次`,
+    },
+    {
+      label: '今日触发封禁', icon: Activity, color: 'bg-brand-soft text-brand-fg', value: stats?.todayBans ?? 0,
+      detail: `已启用 ${activeModulesCount} / 2 个托管防护 · SSH :${sshPolicy.port || 22}`,
+    },
+    {
+      label: 'Fail2ban 与日志监控', icon: ShieldCheck, color: 'bg-surface-2 border border-line text-fg-2',
+      detail: `生效 Jail: ${jails.join(' · ') || '无'}`,
+    },
+  ];
+
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {metrics.map(({ label, icon: Icon, color, value, detail }) => (
+        <Card key={label} className="min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13px] text-fg-2">{label}</span>
+            <div className={cn('h-8 w-8 rounded-lg grid place-items-center', color)}>
+              <Icon className="w-4 h-4" />
+            </div>
+          </div>
+          {value !== undefined ? (
+            <div className="mt-3 text-[28px] leading-none font-semibold tabular-nums text-fg">{value}</div>
+          ) : (
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              <StatusBadge active activeText="Fail2ban 运行中" />
+              <Badge tone="brand">systemd journal</Badge>
+            </div>
+          )}
+          <div className="mt-2.5 text-xs text-fg-3 truncate" title={detail}>{detail}</div>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+type BanRow = Fail2BanBanRecord & {
+  source: string;
+  firewallOn: boolean;
+  id?: string;
+  username?: string;
+};
+
+function mergeBans(status: Fail2BanStatus, bans: BanEntry[], events: SecurityEvent[]): BanRow[] {
+  // 日志按时间倒序返回，保留每个 IP 最近一次有用户名的尝试。
+  const usernames = new Map<string, string>();
+  for (const { ip, username } of events) {
+    if (username && !usernames.has(ip)) usernames.set(ip, username);
+  }
+  const rows = status.active ? status.jailItems.flatMap(jail => {
+    const records = jail.bans ?? jail.bannedIps.map(ip => ({ ip, permanent: false }));
+    return records.map(b => ({
+      ...b, source: jail.name, firewallOn: true, username: usernames.get(b.ip),
+    }));
+  }) : [];
+  return [
+    ...rows,
+    ...bans.map(b => {
+      const ip = b.target || b.ip;
+      return {
+        ip, id: b.id, source: 'panel', firewallOn: false, username: usernames.get(ip) || b.username,
+        bannedAt: b.bannedAt, expiresAt: b.expiresAt || b.bannedUntil, permanent: !!b.permanent,
+      };
+    }),
+  ];
+}
+
+function BanList({ status, bans, busy, onBan, onWhitelist, onUnban, onUnbanAll }: {
+  status: Fail2BanStatus;
+  bans: BanRow[];
+  busy: boolean;
+  onBan: () => void;
+  onWhitelist: (ip: string) => void;
+  onUnban: (ban: BanRow) => void;
+  onUnbanAll: () => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [module, setModule] = useState('');
+  const modules = new Set(['ssh', 'panel', ...status.jails.map(moduleKey)]);
+  const query = search.trim().toLowerCase();
+  const filtered = bans.filter(({ ip, source, username }) => {
+    const key = moduleKey(source);
+    if (module && key !== module) return false;
+    return [ip, username, source, key === 'panel' ? 'Web 面板' : key]
+      .some(value => value?.toLowerCase().includes(query));
+  });
+
+  return (
+    <>
+      {status.active && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="w-64">
+              <Input size="sm" icon={Search} value={search} onChange={e => setSearch(e.target.value)}
+                placeholder="搜索 IP、用户名或来源..." />
+            </div>
+            <Select size="sm" wrapperClassName="w-36" value={module} onChange={e => setModule(e.target.value)}>
+              <option value="">全部模块</option>
+              {Array.from(modules, key => (
+                <option key={key} value={key}>{key === 'ssh' ? 'SSH' : key === 'panel' ? 'Web 面板' : key}</option>
+              ))}
+            </Select>
+          </div>
+          {bans.length > 0 && (
+            <Button size="sm" variant="danger-outline" icon={Trash2} disabled={busy} onClick={onUnbanAll}>
+              全部解封 ({bans.length})
+            </Button>
+          )}
+        </div>
+      )}
+      <Card noPadding title={status.active ? undefined : '封禁记录'}>
+        {!filtered.length ? (
+          <EmptyState icon={ShieldCheck}
+            title={bans.length ? '没有匹配的封禁记录' : '当前没有生效中的封禁 IP'}
+            description={bans.length ? '尝试清空搜索关键词或筛选条件。' : 'SSH 或面板登录失败达到阈值后，将在此显示封禁记录。'}
+            action={!bans.length && status.jails.length > 0 && (
+              <Button variant="primary" icon={Ban} onClick={onBan}>手动封禁 IP</Button>
+            )} />
+        ) : (
+          <Table>
+            <THead>
+              <tr>
+                <Th>封禁目标 (IP)</Th><Th>来源模块</Th><Th>封禁时间 / 到期时间</Th>
+                <Th>联动状态</Th><Th align="right">操作</Th>
+              </tr>
+            </THead>
+            <TBody>
+              {filtered.map(b => (
+                <Tr key={b.id || `${b.source}-${b.ip}`}>
+                  <Td>
+                    <div className="font-mono text-[13px] font-semibold text-danger-fg">{b.ip}</div>
+                    {b.username && (
+                      <div className="text-xs text-fg-3 mt-0.5">
+                        尝试用户: <span className="font-mono text-fg-2">{b.username}</span>
+                      </div>
+                    )}
+                  </Td>
+                  <Td><ModuleBadge name={b.source} /></Td>
+                  <Td className="text-xs tabular-nums whitespace-nowrap">
+                    {b.bannedAt && <div className="text-fg-3">{formatDate(b.bannedAt)}</div>}
+                    <div className="mt-0.5">
+                      {b.permanent ? (
+                        <Badge tone="danger" icon={InfinityIcon}>永久封禁</Badge>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-fg-2">
+                          <Clock className="w-3 h-3 text-fg-3" />{formatDate(b.expiresAt)}
+                        </span>
+                      )}
+                    </div>
+                  </Td>
+                  <Td>
+                    {b.firewallOn ? <Badge tone="success">Fail2ban 已联动</Badge> : <Badge tone="neutral">仅应用层</Badge>}
+                  </Td>
+                  <Td align="right">
+                    <div className="flex items-center justify-end gap-1">
+                      {status.active && (
+                        <Button size="sm" variant="ghost" icon={UserCheck} disabled={busy}
+                          onClick={() => onWhitelist(b.ip)}>加白</Button>
+                      )}
+                      <Button size="sm" variant="secondary" icon={Unlock} disabled={busy}
+                        onClick={() => onUnban(b)}>解封</Button>
+                    </div>
+                  </Td>
+                </Tr>
+              ))}
+            </TBody>
+          </Table>
+        )}
+      </Card>
+    </>
+  );
+}
+
+function AttackLog({ events, stats, bans, onBan }: {
+  events: SecurityEvent[];
+  stats?: SecurityStats;
+  bans: BanRow[];
+  onBan: (ip: string) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [module, setModule] = useState('');
+  const [action, setAction] = useState('');
+  const query = search.trim().toLowerCase();
+  const filtered = events.filter(ev =>
+    (!module || moduleKey(ev.namespace) === module) && (!action || ev.action === action) &&
+    [ev.ip, ev.username, ev.detail].some(value => value?.toLowerCase().includes(query))
+  );
+  const bannedIps = new Set(bans.map(b => b.ip));
+  const maxTrendCount = Math.max(1, ...(stats?.hourlyTrend || []).map(t => t.count));
+  const maxUserCount = Math.max(1, ...(stats?.topUsernames || []).map(u => u.count));
+
+  if (!stats) {
+    return <Alert tone="warning" title="暂时无法读取攻击日志与统计">请稍后刷新重试。</Alert>;
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card title="近 24 小时认证失败趋势" icon={Activity}>
+        <div className="flex items-end gap-1.5 h-32 pt-7">
+          {(stats.hourlyTrend || []).map((pt, index) => {
+            const pct = pt.count > 0 ? Math.max(8, Math.round((pt.count / maxTrendCount) * 100)) : 3;
+            return (
+              <div
+                key={index}
+                className="flex-1 min-w-0 flex flex-col items-center justify-end h-full group"
+                title={`${pt.hour} — ${pt.count} 次失败`}
+              >
+                <div className="text-[10px] text-fg-3 opacity-0 group-hover:opacity-100 transition-opacity mb-1 tabular-nums">
+                  {pt.count}
+                </div>
+                <div
+                  className={cn(
+                    'w-full shrink-0 rounded-t transition-all',
+                    pt.count > 0
+                      ? 'bg-brand/80 group-hover:bg-brand'
+                      : 'bg-surface-2 border border-line/60'
+                  )}
+                  style={{ height: `${pct}%` }}
+                />
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex justify-between text-[11px] text-fg-3 font-mono mt-2 pt-2 border-t border-line">
+          <span>{stats.hourlyTrend?.[0]?.hour || '24h前'}</span>
+          <span>{stats.hourlyTrend?.[6]?.hour || ''}</span>
+          <span>{stats.hourlyTrend?.[12]?.hour || ''}</span>
+          <span>{stats.hourlyTrend?.[18]?.hour || ''}</span>
+          <span>{stats.hourlyTrend?.[23]?.hour || '现在'}</span>
+        </div>
+      </Card>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card title="高频攻击 IP 排行 (Top 8)" icon={ShieldAlert}>
+          {!stats.topIps || stats.topIps.length === 0 ? (
+            <p className="text-xs text-fg-3 py-4 text-center">暂无攻击来源 IP 统计数据</p>
+          ) : (
+            <div className="space-y-2.5">
+              {stats.topIps.slice(0, 8).map((item, idx) => (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-3 text-[13px]"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-5 text-xs font-mono text-fg-3 tabular-nums">
+                      #{idx + 1}
+                    </span>
+                    <span className="font-mono text-fg truncate">{item.key}</span>
+                    {bannedIps.has(item.key) && <Badge tone="danger">已封禁</Badge>}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-xs font-mono text-fg-2 tabular-nums">
+                      {item.count} 次
+                    </span>
+                    {!bannedIps.has(item.key) && (
+                      <Button
+                        size="sm"
+                        variant="danger-outline"
+                        onClick={() => onBan(item.key)}
+                      >
+                        封禁
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card title="高频被爆破用户名排行 (Top 8)" icon={Users}>
+          {!stats.topUsernames || stats.topUsernames.length === 0 ? (
+            <p className="text-xs text-fg-3 py-4 text-center">
+              暂无用户名统计
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {stats.topUsernames.slice(0, 8).map((item, idx) => (
+                <div key={item.key} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-mono text-fg truncate">
+                      <span className="text-fg-3 mr-2">#{idx + 1}</span>
+                      {item.key}
+                    </span>
+                    <span className="font-mono text-fg-2 tabular-nums">{item.count} 次</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-surface-2 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-warning"
+                      style={{
+                        width: `${Math.max(6, Math.round((item.count / maxUserCount) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="w-60">
+            <Input size="sm" icon={Search} value={search} onChange={e => setSearch(e.target.value)}
+              placeholder="搜索 IP、用户名、详情..." />
+          </div>
+          <Select size="sm" wrapperClassName="w-32" value={module} onChange={e => setModule(e.target.value)}>
+            <option value="">全部模块</option>
+            <option value="ssh">SSH</option>
+            <option value="panel">面板</option>
+          </Select>
+          <Select size="sm" wrapperClassName="w-36" value={action} onChange={e => setAction(e.target.value)}>
+            <option value="">全部动作</option>
+            {Object.entries(actions).map(([key, meta]) => <option key={key} value={key}>{meta.label}</option>)}
+          </Select>
+        </div>
+        <Card noPadding>
+          {!filtered.length ? (
+            <EmptyState icon={Activity} title={events.length ? '没有匹配的安全事件' : '暂无安全事件日志'} />
+          ) : (
+            <Table maxHeight="520px">
+              <THead>
+                <tr>
+                  <Th>时间</Th><Th>动作</Th><Th>模块</Th><Th>来源 IP</Th><Th>尝试用户名</Th>
+                  <Th>详情</Th><Th align="right">快捷操作</Th>
+                </tr>
+              </THead>
+              <TBody>
+                {filtered.map(ev => {
+                  const meta = actions[ev.action];
+                  return (
+                    <Tr key={ev.id}>
+                      <Td className="text-xs text-fg-2 tabular-nums whitespace-nowrap">{formatDate(ev.timestamp)}</Td>
+                      <Td><Badge tone={meta?.tone ?? 'neutral'}>{meta?.label ?? ev.action}</Badge></Td>
+                      <Td><ModuleBadge name={ev.namespace} /></Td>
+                      <Td className="font-mono text-[12.5px] text-fg">{ev.ip}</Td>
+                      <Td className="font-mono text-xs text-fg-2">{ev.username || '-'}</Td>
+                      <Td className="text-xs text-fg-2 max-w-[280px]">
+                        <div className="truncate" title={ev.detail}>{ev.detail || '-'}</div>
+                      </Td>
+                      <Td align="right" className="whitespace-nowrap">
+                        {ev.action === 'auth_fail' && ev.ip && ev.ip !== '*' && !bannedIps.has(ev.ip) && (
+                          <Button size="sm" variant="ghost" icon={Ban} onClick={() => onBan(ev.ip)}>封禁</Button>
+                        )}
+                      </Td>
+                    </Tr>
+                  );
+                })}
+              </TBody>
+            </Table>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function whitelistTargets(ignore: string) {
+  return new Set(ignore.split(/[\s,]+/).filter(ip => ip && ip !== '127.0.0.0/8' && ip !== '::1'));
+}
+
+function Whitelist({ clientIp, items, busy, onAdd, onRemove }: {
+  clientIp?: string;
+  items: { target: string; ssh: boolean; panel: boolean }[];
+  busy: boolean;
+  onAdd: (ip?: string) => void;
+  onRemove: (target: string) => void;
+}) {
+  const protectedIp = clientIp === '::1' || clientIp?.startsWith('127.') || items.some(w => w.target === clientIp);
+  return (
+    <div className="space-y-4">
+      <Card title="防误封内置豁免与快捷保护" icon={UserCheck} bodyClassName="space-y-4">
+        {clientIp && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-surface-2/70 border border-line p-3.5">
+            <div className="text-[13px] font-medium text-fg">
+              当前访问面板的客户端 IP：
+              <code className="ml-1.5 px-2 py-0.5 rounded bg-surface border border-line font-mono text-brand-fg break-all">
+                {clientIp}
+              </code>
+            </div>
+            <Button size="sm" variant={protectedIp ? 'secondary' : 'primary'} icon={protectedIp ? CheckCircle2 : Plus}
+              disabled={busy || protectedIp} onClick={() => onAdd(clientIp)}>
+              {protectedIp ? '当前 IP 已受保护' : '一键加入当前 IP 到白名单'}
+            </Button>
+          </div>
+        )}
+        <div className="rounded-lg border border-line p-3.5 flex items-start gap-2.5">
+          <CheckCircle2 className="w-4 h-4 text-success shrink-0 mt-0.5" />
+          <div className="text-xs leading-relaxed">
+            <div className="text-[13px] font-medium text-fg">本机回环地址永久免疫</div>
+            <div className="text-fg-3 mt-0.5">
+              <code>127.0.0.0/8</code> 与 <code>::1</code> 自动写入托管规则的 <code>ignoreip</code>，始终受保护。
+            </div>
+          </div>
+        </div>
+      </Card>
+      <Card title={`自定义白名单列表 (${items.length})`} noPadding
+        extra={<Button size="sm" variant="primary" icon={Plus} disabled={busy} onClick={() => onAdd()}>添加白名单</Button>}>
+        {!items.length ? <EmptyState icon={UserCheck} title="暂无自定义白名单条目" /> : (
+          <Table>
+            <THead><tr><Th>IP / CIDR 网段</Th><Th>生效范围</Th><Th align="right">操作</Th></tr></THead>
+            <TBody>
+              {items.map(({ target, ssh, panel }) => (
+                <Tr key={target}>
+                  <Td className="font-mono text-[13px] font-medium text-fg">{target}</Td>
+                  <Td>
+                    <div className="flex items-center gap-1.5">
+                      {ssh && <ModuleBadge name="ssh" />}
+                      {panel && <ModuleBadge name="panel" />}
+                    </div>
+                  </Td>
+                  <Td align="right">
+                    <IconButton icon={Trash2} title="移除白名单" tone="danger" size="sm"
+                      disabled={busy} onClick={() => onRemove(target)} />
+                  </Td>
+                </Tr>
+              ))}
+            </TBody>
+          </Table>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function EmergencyCommands() {
+  return (
+    <Card title="本地命令行应急解封" icon={Terminal} description="如误封管理 IP，请在服务器本地控制台运行以下命令。">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div className="rounded-lg bg-surface-2 border border-line p-3">
+          <div className="text-fg-3 mb-1">解封指定 IP</div>
+          <code className="font-mono text-fg">fail2ban-client unban &lt;IP&gt;</code>
+        </div>
+        <div className="rounded-lg bg-surface-2 border border-line p-3">
+          <div className="text-fg-3 mb-1">解除所有 Jail 的封禁</div>
+          <code className="font-mono text-fg">fail2ban-client unban --all</code>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+export function LinuxSecurityPage() {
+  const { nodeId } = useNode();
+  return <Fail2BanPanel key={nodeId} />;
+}
+
+function Fail2BanPanel() {
   const { api } = useNode();
   const { showToast } = useToast();
+  const confirmDialog = useConfirm();
+  const [tab, setTab] = useState('bans');
   const [status, setStatus] = useState<Fail2BanStatus>();
   const [bans, setBans] = useState<BanEntry[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [installing, setInstalling] = useState(false);
+  const [events, setEvents] = useState<SecurityEvent[]>([]);
+  const [stats, setStats] = useState<SecurityStats>();
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [modal, setModal] = useState<'ban' | 'whitelist'>();
+  const [target, setTarget] = useState('');
+  const [jail, setJail] = useState('');
+  const busy = loading || submitting;
+  const canPoll = !!status && !busy;
+  const generation = useRef(0);
 
-  const refresh = useCallback(async () => {
-    setBusy(true);
+  const refresh = useCallback(async (silent = false, includeEvents = true) => {
+    const seq = ++generation.current;
+    if (!silent) setLoading(true);
     try {
-      const [result, local] = await Promise.all([api.fail2banStatus(), api.listBans('panel')]);
+      const [result, local, log] = await Promise.all([
+        api.fail2banStatus(),
+        api.listBans('panel'),
+        includeEvents ? api.fail2banEvents(250).catch(() => null) : undefined,
+      ]);
+      if (seq !== generation.current) return;
       setStatus(result);
       setBans(local.items ?? []);
+      if (log !== undefined && (!silent || log)) {
+        setEvents(log?.items ?? []);
+        setStats(log?.stats);
+      }
+      if (!result.active) setModal(undefined);
       setError('');
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      if (!silent && seq === generation.current) setError((err as Error).message);
     } finally {
-      setBusy(false);
+      if (!silent && seq === generation.current) setLoading(false);
     }
-  }, []);
-  useEffect(() => { void refresh(); }, [refresh]);
+  }, [api]);
 
-  const apply = async (action: () => Promise<unknown>, message: string) => {
-    setBusy(true);
-    setError('');
+  useEffect(() => {
+    void refresh();
+    return () => { generation.current++; };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!canPoll) return;
+    let pending = false;
+    const timer = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      // 只在查看日志时轮询 journal，其他分区仅更新状态和封禁。
+      await refresh(true, tab === 'events');
+      pending = false;
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [canPoll, refresh, tab]);
+
+  const apply = async (action: () => Promise<string>) => {
+    if (busy) return;
+    const seq = ++generation.current;
+    setSubmitting(true);
     try {
-      await action();
+      const message = await action();
+      if (seq !== generation.current) return;
+      setModal(undefined);
       showToast('success', message);
       await refresh();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      if (seq === generation.current) showToast('error', (err as Error).message);
     } finally {
-      setBusy(false);
+      setSubmitting(false);
     }
   };
-  const install = async () => {
-    setInstalling(true);
-    await apply(api.installFail2Ban, 'Fail2ban 已启动');
-    setInstalling(false);
+
+  const mergedBans = status ? mergeBans(status, bans, events) : [];
+  const ssh = whitelistTargets(status?.sshPolicy.ignore ?? '');
+  const panel = whitelistTargets(status?.policy.ignore ?? '');
+  const whitelistItems = Array.from(new Set([...ssh, ...panel]), target => ({
+    target, ssh: ssh.has(target), panel: panel.has(target),
+  }));
+  const clientIp = status?.clientIp?.trim();
+  const jails = status?.jails ?? [];
+
+  const openBan = (ip = '') => {
+    setTarget(ip);
+    setJail(jails.includes('sshd') ? 'sshd' : jails[0] || '');
+    setModal('ban');
   };
-  const records = [
-    ...bans.map(ban => ({ source: '面板登录', ip: ban.target || ban.ip, unban: () => api.deleteBanById(ban.id!) })),
-    ...(status?.jailItems ?? []).flatMap(jail => jail.bannedIps.map(ip => ({
-      source: jail.name === 'mo-server-panel' ? '面板防护' : jail.name === 'sshd' ? 'SSH' : jail.name,
-      ip, unban: () => api.unbanFail2BanIP(jail.name, ip),
-    }))),
-  ];
+
+  const addWhitelist = (ip?: string) => {
+    if (!ip) {
+      setTarget('');
+      setModal('whitelist');
+      return;
+    }
+    return apply(async () => {
+      const { unbanned } = await api.addFail2BanWhitelist(ip);
+      return `已将 ${ip} 加入白名单` + (unbanned > 0 ? `，并自动解封 ${unbanned} 条记录` : '');
+    });
+  };
+
+  const submitTarget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ip = target.trim();
+    if (!ip || busy) return;
+    if (modal === 'whitelist') return addWhitelist(ip);
+    if (!jails.includes(jail)) return;
+    if (ip.toLowerCase() === clientIp?.toLowerCase()) {
+      const ok = await confirmDialog({
+        title: '高危确认：目标为您当前访问 IP',
+        description: `在 ${jail} 中封禁 ${ip} 可能导致您无法访问面板或 SSH。仍要继续吗？`,
+        confirmText: '仍要封禁',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    await apply(async () => {
+      await api.banFail2BanIP(jail, ip);
+      return `已封禁 ${ip}`;
+    });
+  };
+
+  const unban = (ban: BanRow) => apply(async () => {
+    if (ban.firewallOn) await api.unbanFail2BanIP(ban.source, ban.ip);
+    else await api.deleteBanById(ban.id!);
+    return `已解封 ${ban.ip}`;
+  });
+
+  const unbanAll = async () => {
+    const ok = await confirmDialog({
+      title: '清空全部封禁记录',
+      description: `确认解除全部 ${mergedBans.length} 条封禁记录？这会同时清除所有 Jail 和面板限流封禁。`,
+      confirmText: '全部解封',
+      danger: true,
+    });
+    if (ok) await apply(async () => {
+      const { removed } = await api.unbanAllFail2Ban();
+      return `已解除 ${removed} 条封禁记录`;
+    });
+  };
+
+  const removeWhitelist = async (target: string) => {
+    const ok = await confirmDialog({
+      title: '移除白名单',
+      description: `确认将 ${target} 从白名单移除？移除后，登录失败达到阈值时该地址将被自动封禁。`,
+      confirmText: '移除',
+      danger: true,
+    });
+    if (ok) await apply(async () => {
+      await api.removeFail2BanWhitelist(target);
+      return `已移除白名单 ${target}`;
+    });
+  };
+
+  const install = () => apply(async () => {
+    await api.installFail2Ban();
+    return 'Fail2ban 已启动';
+  });
+
+  const save = (policy: Fail2BanPolicy) => apply(async () => {
+    await api.saveJail(policy);
+    return '策略已保存';
+  });
+
   return (
     <div>
-      <PageHeader title="入侵防护"
-        extra={status?.active && <Badge tone="success">Fail2ban 运行中</Badge>}
-        actions={<Button icon={RefreshCw} disabled={busy} onClick={refresh}>刷新</Button>} />
+      <PageHeader
+        title="入侵防护（Fail2Ban）"
+        description="实时监控 SSH / Web 面板登录爆破，自动联动 Linux Fail2ban 下发封禁规则"
+        actions={
+          <>
+            <Button variant="secondary" disabled={busy} onClick={() => refresh()}>
+              <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
+              刷新
+            </Button>
+            {status?.active && (
+              <Button variant="primary" icon={Ban} disabled={busy} onClick={() => openBan()}>手动封禁 IP</Button>
+            )}
+          </>
+        }
+      />
       <div className="space-y-4">
-        {error && <Alert tone="danger" title="操作失败">{error}</Alert>}
-        {!status && busy && <Loading />}
-        {status && <>
-          {!status.active && <Card bodyClassName="flex flex-wrap items-center justify-between gap-4">
+        {error && <Alert tone="danger" title="加载入侵防护数据失败">{error}</Alert>}
+        {!status && loading && <Loading text="正在加载入侵防护状态..." />}
+        {status && !status.active && (
+          <Card bodyClassName="flex flex-wrap items-center justify-between gap-4">
             <div className="flex gap-3 items-center text-sm font-medium">
               Fail2ban
               <Badge tone="neutral">{status.installed ? '未运行' : '未安装'}</Badge>
             </div>
-            <Button variant="primary" disabled={busy} loading={installing} icon={status.installed ? Play : Download} onClick={install}>
-              {status.installed ? installing ? '启动中…' : '启动' : installing ? '安装中…' : '一键安装'}
+            <Button variant="primary" disabled={busy} loading={submitting} icon={status.installed ? Play : Download} onClick={install}>
+              {status.installed ? submitting ? '启动中…' : '启动' : submitting ? '安装中…' : '一键安装'}
             </Button>
-          </Card>}
-          {status.active && <>
-            {status.error && <Alert tone="warning" title="读取失败">{status.error}</Alert>}
-            <div className="grid gap-4 lg:grid-cols-2">
-              {[status.policy, status.sshPolicy].map(policy => <Protection key={policy.ssh ? 'ssh' : 'panel'}
-                initial={policy} busy={busy} save={p => apply(() => api.saveJail(p), '策略已保存')} />)}
-            </div>
-          </>}
-          <Card title="封禁记录" noPadding>
-            {!records.length ? <EmptyState icon={Shield} title="暂无封禁记录" /> : <Table>
-              <THead><tr><Th>来源</Th><Th>IP 地址</Th><Th align="right">操作</Th></tr></THead>
-              <TBody>
-                {records.map(({source, ip, unban}, index) => <Tr key={index}>
-                  <Td>{source}</Td><Td className="font-mono">{ip}</Td><Td align="right">
-                    <Button icon={Unlock} size="sm" disabled={busy} onClick={() => apply(unban, '已解封')}>解封</Button>
-                  </Td>
-                </Tr>)}
-              </TBody>
-            </Table>}
           </Card>
-        </>}
+        )}
+        {status?.active && (
+          <>
+            {status.error && <Alert tone="warning" title="读取失败">{status.error}</Alert>}
+            <Overview status={status} stats={stats} bans={mergedBans} />
+            <Tabs value={tab} onChange={setTab} items={[
+              { key: 'bans', label: '封禁与黑名单', icon: Ban, count: mergedBans.length },
+              { key: 'events', label: '攻击日志与统计', icon: Activity, count: events.length },
+              { key: 'whitelist', label: '白名单管理', icon: UserCheck, count: whitelistItems.length },
+              { key: 'policy', label: '防护策略', icon: Sliders },
+            ]} />
+          </>
+        )}
+        {status && (status.active ? tab === 'bans' : bans.length > 0) && (
+          <BanList key={String(status.active)} status={status} bans={mergedBans} busy={busy}
+            onBan={openBan} onWhitelist={addWhitelist} onUnban={unban} onUnbanAll={unbanAll} />
+        )}
+        {status?.active && tab === 'events' && (
+          <AttackLog events={events} stats={stats} bans={mergedBans} onBan={openBan} />
+        )}
+        {status?.active && tab === 'whitelist' && (
+          <Whitelist clientIp={clientIp} items={whitelistItems} busy={busy} onAdd={addWhitelist} onRemove={removeWhitelist} />
+        )}
+        {status?.active && (
+          <div className="space-y-4" hidden={tab !== 'policy'}>
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Protection initial={status.sshPolicy} busy={busy} save={save} />
+              <Protection initial={status.policy} busy={busy} save={save} />
+            </div>
+            <EmergencyCommands />
+          </div>
+        )}
       </div>
+
+      <Modal open={!!modal} title={modal === 'ban' ? '手动封禁 IP' : '添加白名单'}
+        onClose={() => { if (!busy) setModal(undefined); }}>
+        <form className="space-y-4" onSubmit={submitTarget}>
+          <Field label={modal === 'ban' ? '目标 IP' : 'IP / CIDR 网段'} required>
+            <Input mono required autoFocus disabled={busy} value={target} onChange={e => setTarget(e.target.value)}
+              placeholder={modal === 'ban' ? '203.0.113.10' : '203.0.113.10 或 10.0.0.0/8'} />
+          </Field>
+          {modal === 'ban' && (
+            <Field label="目标防护规则" required>
+              <Select disabled={busy || !jails.length} value={jail} onChange={e => setJail(e.target.value)}>
+                {!jails.length && <option value="">请先启用防护规则</option>}
+                {jails.map(name => <option key={name} value={name}>{name}</option>)}
+              </Select>
+            </Field>
+          )}
+          <ModalFooter>
+            <Button disabled={busy} onClick={() => setModal(undefined)}>取消</Button>
+            <Button type="submit" variant={modal === 'ban' ? 'danger' : 'primary'} loading={submitting}
+              disabled={busy || !target.trim() || (modal === 'ban' && !jails.includes(jail))}>
+              {modal === 'ban' ? '确认封禁' : '添加白名单'}
+            </Button>
+          </ModalFooter>
+        </form>
+      </Modal>
     </div>
   );
-};
+}

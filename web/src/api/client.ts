@@ -37,6 +37,23 @@ export interface Fail2BanPolicy {
   ignore: string;
 }
 
+export interface Fail2BanBanRecord {
+  ip: string;
+  bannedAt?: string;
+  expiresAt?: string;
+  permanent: boolean;
+}
+
+export interface Fail2BanJailStatus {
+  name: string;
+  currentlyFailed: number;
+  totalFailed: number;
+  currentlyBanned: number;
+  totalBanned: number;
+  bannedIps: string[];
+  bans?: Fail2BanBanRecord[];
+}
+
 export interface Fail2BanStatus {
   sshPolicy: Fail2BanPolicy;
   managed: boolean;
@@ -44,7 +61,8 @@ export interface Fail2BanStatus {
   installed: boolean;
   active: boolean;
   jails: string[];
-  jailItems: { name: string; bannedIps: string[] }[];
+  jailItems: Fail2BanJailStatus[];
+  clientIp?: string;
   error?: string;
 }
 
@@ -604,10 +622,28 @@ export function createNodeClient(nodeId: string | null) {
     },
     capabilities: (signal?: AbortSignal) => nodeRequest<PlatformCapabilities>('/system/capabilities', { signal }),
     fail2banStatus: () => nodeRequest<Fail2BanStatus>('/system/fail2ban'),
+    fail2banEvents: (limit = 250) =>
+      nodeRequest<{ items: SecurityEvent[]; total: number; stats: SecurityStats }>(`/system/fail2ban/events?limit=${limit}`),
     installFail2Ban: () => nodeRequest<{ ok: boolean }>('/system/fail2ban/install', { method: 'POST' }),
+    banFail2BanIP: (jail: string, ip: string) => nodeRequest<{ ok: boolean }>('/system/fail2ban/ban', {
+      method: 'POST',
+      body: JSON.stringify({ jail, ip }),
+    }),
     unbanFail2BanIP: (jail: string, ip: string) => nodeRequest<{ ok: boolean }>('/system/fail2ban/unban', {
       method: 'POST',
       body: JSON.stringify({ jail, ip }),
+    }),
+    unbanAllFail2Ban: (jail = '') => nodeRequest<{ ok: boolean; removed: number }>('/system/fail2ban/unban-all', {
+      method: 'POST',
+      body: JSON.stringify(jail ? { jail } : {}),
+    }),
+    addFail2BanWhitelist: (target: string) => nodeRequest<{ ok: boolean; unbanned: number }>('/system/fail2ban/whitelist', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    }),
+    removeFail2BanWhitelist: (target: string) => nodeRequest<{ ok: boolean }>('/system/fail2ban/whitelist', {
+      method: 'DELETE',
+      body: JSON.stringify({ target }),
     }),
     saveJail: (policy: Fail2BanPolicy) => nodeRequest<{ ok: boolean }>('/system/fail2ban/policy', {
       method: 'PUT',

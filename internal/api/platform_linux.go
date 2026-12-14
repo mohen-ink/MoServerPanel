@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,7 +72,12 @@ func (s *Server) registerPlatformRoutes(registerFirewall func(string, http.Handl
 	s.mux.Handle("POST /api/nginx/install", s.requireAuth(http.HandlerFunc(s.handleInstallNginx)))
 	s.mux.Handle("POST /api/system/fail2ban/install", s.requireAuth(http.HandlerFunc(s.handleInstallFail2Ban)))
 	s.mux.Handle("GET /api/system/fail2ban", s.requireAuth(http.HandlerFunc(s.handleFail2BanStatus)))
+	s.mux.Handle("GET /api/system/fail2ban/events", s.requireAuth(http.HandlerFunc(s.handleFail2BanEvents)))
+	s.mux.Handle("POST /api/system/fail2ban/ban", s.requireAuth(http.HandlerFunc(s.handleFail2BanBan)))
 	s.mux.Handle("POST /api/system/fail2ban/unban", s.requireAuth(http.HandlerFunc(s.handleFail2BanUnban)))
+	s.mux.Handle("POST /api/system/fail2ban/unban-all", s.requireAuth(http.HandlerFunc(s.handleFail2BanUnbanAll)))
+	s.mux.Handle("POST /api/system/fail2ban/whitelist", s.requireAuth(http.HandlerFunc(s.handleFail2BanWhitelist)))
+	s.mux.Handle("DELETE /api/system/fail2ban/whitelist", s.requireAuth(http.HandlerFunc(s.handleFail2BanWhitelist)))
 	s.mux.Handle("PUT /api/system/fail2ban/policy", s.requireAuth(http.HandlerFunc(s.handleJailPolicy)))
 	s.mux.Handle("GET /api/security/bans", s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.writeBans(w, "panel")
@@ -163,10 +169,57 @@ func (s *Server) handleJailPolicy(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFail2BanStatus(w http.ResponseWriter, r *http.Request) {
 	status := security.LinuxFail2BanStatus(r.Context())
+	if addr, ip, ok := security.NormalizeIP(clientIP(r)); ok && !security.IsLoopbackOrUnspecified(addr) {
+		status.ClientIP = ip
+	}
 	if status.Policy.Port == 0 {
 		status.Policy = security.JailPolicy{Enabled: status.Managed, Port: s.secMgr.PanelPort(), Find: 300, Retry: 5, Ban: 0}
 	}
 	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleFail2BanEvents(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	status := security.LinuxFail2BanStatus(r.Context())
+	banned := make(map[string]bool)
+	totalFailed, active, permanent := 0, 0, 0
+	for _, jail := range status.JailItems {
+		totalFailed += jail.TotalFailed
+		active += jail.CurrentlyBanned
+		for _, ban := range jail.Bans {
+			banned[ban.IP] = true
+			if ban.Permanent {
+				permanent++
+			}
+		}
+	}
+	for _, ban := range s.secMgr.ListBans("panel") {
+		banned[ban.IP] = true
+		active++
+		if ban.Permanent {
+			permanent++
+		}
+	}
+	result := security.LinuxSecurityEvents(r.Context(), limit, banned, totalFailed)
+	result.Stats.ActiveBans = active
+	result.Stats.PermanentBans = permanent
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleFail2BanBan(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Jail string `json:"jail"`
+		IP   string `json:"ip"`
+	}
+	if decodeJSON(r, &request) != nil {
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	if err := security.BanLinuxFail2BanIP(r.Context(), request.Jail, request.IP); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleFail2BanUnban(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +236,64 @@ func (s *Server) handleFail2BanUnban(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleFail2BanUnbanAll(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Jail string `json:"jail"`
+	}
+	if r.ContentLength != 0 && decodeJSON(r, &request) != nil {
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	removed, err := security.UnbanAllLinuxFail2Ban(r.Context(), request.Jail)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if request.Jail == "" {
+		for _, ban := range s.secMgr.ListBans("panel") {
+			if err := s.secMgr.UnbanTarget("panel", ban.Target); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			removed++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
+}
+
+func (s *Server) handleFail2BanWhitelist(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Target string `json:"target"`
+	}
+	if decodeJSON(r, &request) != nil {
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	add := r.Method == http.MethodPost
+	unbanned, err := security.UpdateLinuxFail2BanWhitelist(r.Context(), request.Target, add)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !add {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	if target, cidr, err := security.NormalizeTarget(request.Target); err == nil && !cidr {
+		for _, ban := range s.secMgr.ListBans("panel") {
+			if ban.Target == target {
+				if err := s.secMgr.UnbanTarget("panel", target); err != nil {
+					writeError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				unbanned++
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unbanned": unbanned})
 }
 
 func hostPlatform() (string, error) {
